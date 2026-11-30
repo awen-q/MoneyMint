@@ -255,7 +255,26 @@ describe('meta chips 四浮层回填与日期边界', () => {
     const native = pop.find('input[data-field="date"]')
     expect(native.attributes('min')).toBe(h.opening)
     expect(native.attributes('max')).toBe(today)
+
+    // calendarCells 只渲染 form.date 所在月份（没有跨月补位格）：月末的「明天」
+    // 落到下月、月初的「开账日前一天」落到上月时，按钮根本不在网格里。
+    // 先翻到目标月份再断言 disabled，保住原意（越界日必须禁用），不跳过检查。
+    const monthNav = pop.findAll('.cal-head button')
+    expect(monthNav.length).toBe(2)
+    async function showMonthOf(date: string): Promise<void> {
+      const targetMonth = date.slice(0, 7)
+      let guard = 0
+      while (pop.find('.cal-title').text() !== targetMonth && guard < 14) {
+        const forward = pop.find('.cal-title').text() < targetMonth
+        await monthNav[forward ? 1 : 0].trigger('click')
+        await flushPromises()
+        guard += 1
+      }
+      expect(pop.find('.cal-title').text()).toBe(targetMonth)
+    }
+    await showMonthOf(beforeOpening)
     expect(pop.find(`button[data-date="${beforeOpening}"]`).attributes('disabled')).toBeDefined()
+    await showMonthOf(tomorrow)
     expect(pop.find(`button[data-date="${tomorrow}"]`).attributes('disabled')).toBeDefined()
     await pop.find('[data-act="date-yesterday"]').trigger('click')
     await flushPromises()

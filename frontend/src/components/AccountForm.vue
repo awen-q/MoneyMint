@@ -156,9 +156,27 @@ function makeAsciiName(parent: AccountView | null, type: string, customAscii: st
 }
 
 /**
+ * 新建段的目标下标：无父级 = 1（第二段），有父级 = 父全名冒号段数
+ * （如 Expenses:Transport 为 2 段 → 新建段为第三段 i==2）。
+ * 直接读取响应式取值，父级切换后自动重算，不在 computed 外缓存。
+ */
+const asciiTargetIndex = computed(() => {
+  const parent = resolveParent()
+  return parent === null ? 1 : parent.name.split(':').length
+})
+
+/** 常驻规则小字：二级强调首字符，三级及以下强调可直接填中文。 */
+const asciiRuleHint = computed(() =>
+  asciiTargetIndex.value === 1
+    ? t('accounts.form.asciiRuleL2')
+    : t('accounts.form.asciiRuleL3'),
+)
+
+/**
  * 自定义 ASCII 段的前置提示（只提示不阻断提交）：与服务端同口径——
- * 段内不能有冒号/空白，第二段须以大写字母或数字开头。填了不合规则仍会
- * 提交，由服务端返回 400 account_name_invalid + 中文原因。
+ * 冒号/空白两级都禁；仅第二段（i==1）须以大写字母或数字开头，
+ * 第三段起允许中文。填了不合规则仍会提交，由服务端返回
+ * 400 account_name_invalid + 中文原因。
  */
 const customAsciiHint = computed(() => {
   const value = customAscii.value.trim()
@@ -168,7 +186,7 @@ const customAsciiHint = computed(() => {
   if (value.indexOf(':') >= 0 || /\s/.test(value)) {
     return t('accounts.form.asciiColonSpace')
   }
-  if (!/^[A-Z0-9]/.test(value)) {
+  if (asciiTargetIndex.value === 1 && !/^[A-Z0-9]/.test(value)) {
     return t('accounts.form.asciiStartUpper')
   }
   return ''
@@ -421,6 +439,7 @@ onMounted(() => {
             <span>{{ t('accounts.form.asciiLabel') }}</span>
             <input class="fb-input af-ascii" v-model="customAscii" :placeholder="t('accounts.form.asciiPlaceholder')" />
           </label>
+          <p v-if="session.isOwner" class="af-hint">{{ asciiRuleHint }}</p>
           <p v-if="session.isOwner && customAsciiHint" class="af-hint af-hint--warn" role="status">{{ customAsciiHint }}</p>
           <label class="af-field">
             <span>{{ t('accounts.form.parentLabel') }}{{ parentFixed ? t('accounts.form.parentFixedSuffix') : t('accounts.form.parentOptionalSuffix') }}</span>
