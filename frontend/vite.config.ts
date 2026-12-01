@@ -5,7 +5,9 @@ import { fileURLToPath, URL } from 'node:url'
 
 import legacy from '@vitejs/plugin-legacy'
 import vue from '@vitejs/plugin-vue'
+import type { OutputAsset, OutputChunk } from 'rollup'
 import { defineConfig } from 'vitest/config'
+import type { Plugin } from 'vite'
 
 const FRONTEND_ROOT = fileURLToPath(new URL('.', import.meta.url))
 
@@ -47,6 +49,53 @@ function buildDate(): string {
   return new Date().toISOString().slice(0, 10)
 }
 
+/**
+ * SW 首屏预缓存清单插件（PWA 冷启白屏根治）。
+ *
+ * 为什么在构建期生成而不是 sw.js 里硬编码：entry JS/CSS 都带内容 hash，
+ * 每次构建都会变；写死清单等于每次发版都失效。generateBundle 能拿到本次
+ * 真实产物对象，直接取 isEntry chunk（index + legacy modernPolyfills 的
+ * polyfills）与入口 CSS asset 的 fileName，零新依赖、零 hash 猜测。
+ *
+ * 清单是独立 JSON asset，不进 dist/assets/*.js，因此对全站 JS gzip 门禁零影响。
+ * SW install 逐项缓存、单项失败不阻断；清单缺失时降级为只缓存壳（旧行为）。
+ */
+function precacheManifestPlugin(): Plugin {
+  return {
+    name: 'fambean-precache-manifest',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      const outputs = Object.values(bundle)
+      // legacy 的 modernPolyfills 与 index 都是注入 index.html 的 module script，
+      // 两者都标记为 isEntry；懒加载 chunk 不算，避免把 echarts 也塞进首屏预缓存。
+      const entryChunks = outputs.filter(
+        (item): item is OutputChunk => item.type === 'chunk' && item.isEntry,
+      )
+      const entryNames = new Set(entryChunks.map((chunk) => chunk.name))
+      // Vite 把入口 CSS 放在 asset 里，name 与 entry chunk 同名（index.css）。
+      const entryCss = outputs.filter((item): item is OutputAsset => {
+        if (item.type !== 'asset' || !item.fileName.endsWith('.css')) return false
+        const name = item.name ?? ''
+        const base = name.replace(/\.css$/, '')
+        return entryNames.has(base) || base === 'index'
+      })
+      const urls = [
+        '/',
+        './manifest.json',
+        './favicon.png',
+        './icons/Icon-192.png',
+        ...entryChunks.map((chunk) => `./${chunk.fileName}`),
+        ...entryCss.map((asset) => `./${asset.fileName}`),
+      ]
+      this.emitFile({
+        type: 'asset',
+        fileName: 'precache-manifest.json',
+        source: `${JSON.stringify(urls, null, 2)}\n`,
+      })
+    },
+  }
+}
+
 // Vite 配置：入口为 frontend/index.html，产物输出到 frontend/dist。
 // base 用相对路径，方便反代到任意子路径；legacy 兜底 Safari 14。
 export default defineConfig({
@@ -59,6 +108,7 @@ export default defineConfig({
       renderLegacyChunks: false,
       modernPolyfills: true,
     }),
+    precacheManifestPlugin(),
   ],
   resolve: {
     alias: {
