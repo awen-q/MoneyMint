@@ -23,6 +23,12 @@ vi.mock('@/api/client', () => ({
   importApi: { preview: h.preview, execute: h.execute, undo: h.undo },
 }))
 
+// D1：ImportView 现在读 session.isOffline（离线禁用写入口）。测试环境没有 pinia，
+// 真实 store 又会触发 setLedgerIdProvider，故装一个只读会话替身（与其它视图测试同款）。
+vi.mock('@/stores/session', () => ({
+  useSessionStore: () => ({ ledgerId: 7, isViewer: false, isOffline: false }),
+}))
+
 // 视图里「去账本页查看」走具名路由，用 memory router 挂载验证跳转。
 const router = createRouter({
   history: createMemoryHistory(),

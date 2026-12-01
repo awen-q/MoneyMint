@@ -1183,6 +1183,9 @@ export const zhCN = {
   'record.noticeDefaultFallback': '默认账户已失效，已回退为首个可用账户',
   'record.loadAccountsFailed': '账户列表加载失败',
   'record.loadingAccounts': '账户列表加载中…',
+  'record.offlineAccountsHint': '当前离线：账户来自本地缓存，记账会先存在本机，联网后自动同步',
+  'record.offlineNoAccounts': '暂无可用账户，请联网后重试',
+  'record.pendingSyncBadge': '待同步',
   'record.formInvalid': '表单校验失败',
   'record.dateAfterToday': '日期不能晚于今天',
   'record.dateBeforeOpening': '日期不能早于账本期初 {date}',
@@ -1542,6 +1545,12 @@ export const zhCN = {
   'syncP1.pendingCount': '待推送 {n}',
   'syncP1.deadCount': '死信 {n}',
   'syncP1.queued': '已重新入队，正在重试',
+
+  // 离线续用（批 1a，P0-1）：壳层离线横幅 + 写入口「需联网」提示
+  'offline.banner': '当前离线，展示的是缓存数据；联网后自动刷新',
+  'offline.needNetwork': '需联网后才能操作',
+  // D3：真正断网 + 强制改密时，保存键禁用必须配一句可理解的解释
+  'offline.needNetworkChangePassword': '修改密码需要联网，请恢复网络后重试',
 }
 
 /** 消息键类型：由源语言字典推导；en.ts 必须逐键给出英文（缺失即 typecheck 红）。 */

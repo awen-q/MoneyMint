@@ -119,16 +119,20 @@ const affectedCount = computed(() =>
 
 const closed = computed(() => account.value !== null && isClosed(account.value))
 
-/** 期初 / 关户写入口守卫：角色 + 关户状态（uuid 由列表接口透出）。 */
+/**
+ * 期初 / 关户写入口守卫：角色 + 关户状态（uuid 由列表接口透出）。
+ * D1：离线时一并禁用 —— 期初 / 关户都是服务端写操作，离线提交必失败。
+ */
 const canManage = computed(
-  () => account.value !== null && !closed.value && !session.isViewer,
+  () => account.value !== null && !closed.value && !session.isViewer && !session.isOffline,
 )
 
 /** 展示字段编辑（批 II）：已关户也可改（纯展示字段），viewer 隐藏入口。 */
 const canEditVisual = computed(() => !session.isViewer)
 
 function openEditSheet(): void {
-  if (!canEditVisual.value) {
+  // D1：展示字段编辑同样是服务端写操作，离线直接不开面板。
+  if (!canEditVisual.value || session.isOffline) {
     return
   }
   notice.value = ''
@@ -141,9 +145,9 @@ async function onEditSaved(): Promise<void> {
   await load()
 }
 
-/** 校准仅对未关户的 Assets / Liabilities / Equity 开放（AC-3.1）。 */
+/** 校准仅对未关户的 Assets / Liabilities / Equity 开放（AC-3.1）；离线（D1）一并禁用。 */
 const canCalibrate = computed(() => {
-  if (account.value === null || closed.value || session.isViewer) {
+  if (account.value === null || closed.value || session.isViewer || session.isOffline) {
     return false
   }
   const kind = account.value.type
@@ -370,6 +374,11 @@ async function confirmBalance(): Promise<void> {
 }
 
 function openOpening(): void {
+  // D1：离线兜底（按钮已 disabled，这里防事件绕过）。
+  if (session.isOffline) {
+    notice.value = t('offline.needNetwork')
+    return
+  }
   if (session.isViewer) {
     notice.value = t('accountDetail.errViewerOpening')
     return
@@ -383,6 +392,11 @@ function openOpening(): void {
 }
 
 function openCloseConfirm(): void {
+  // D1：离线兜底（按钮已 disabled，这里防事件绕过）。
+  if (session.isOffline) {
+    notice.value = t('offline.needNetwork')
+    return
+  }
   if (session.isViewer) {
     notice.value = t('accountDetail.errViewerClose')
     return
@@ -478,10 +492,12 @@ onMounted(() => {
         <button type="button" class="acctd__action" :disabled="!canManage" @click="openOpening">{{ t('accountDetail.openingSetting') }}</button>
         <button type="button" class="acctd__action acctd__action--ghost" :disabled="!canCalibrate" @click="openBalancePanel">{{ t('accountDetail.balanceCalibrate') }}</button>
         <button type="button" class="acctd__action acctd__action--ghost" @click="openInGlobalTxns">{{ t('accountDetail.viewInGlobal') }}</button>
-        <button v-if="canEditVisual" type="button" class="acctd__action acctd__action--ghost" @click="openEditSheet">{{ t('accountDetail.editVisual') }}</button>
+        <button v-if="canEditVisual" type="button" class="acctd__action acctd__action--ghost" :disabled="session.isOffline" @click="openEditSheet">{{ t('accountDetail.editVisual') }}</button>
         <button type="button" class="acctd__action acctd__action--danger" :disabled="!canManage" @click="openCloseConfirm">
           {{ t('accountDetail.closeAccount') }}
         </button>
+        <!-- D1：四个写入口在离线时全部禁用，这里就近说明原因 -->
+        <p v-if="session.isOffline" class="acctd__hint js-offline-need-network">{{ t('offline.needNetwork') }}</p>
         <p v-if="notice" class="acctd__notice" role="status">{{ notice }}</p>
         <p v-if="closed" class="acctd__hint">{{ t('accountDetail.closedHint') }}</p>
       </div>

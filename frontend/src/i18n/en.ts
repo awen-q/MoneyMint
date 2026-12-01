@@ -1294,6 +1294,10 @@ export const en: Record<MessageKey, string> = {
   'record.noticeDefaultFallback': 'Default account is no longer valid; fell back to the first available account',
   'record.loadAccountsFailed': 'Failed to load accounts',
   'record.loadingAccounts': 'Loading accounts…',
+  'record.offlineAccountsHint':
+    'You are offline: accounts come from the local cache. Entries are stored on this device and sync automatically once you are back online',
+  'record.offlineNoAccounts': 'No accounts available offline; please reconnect and retry',
+  'record.pendingSyncBadge': 'pending sync',
   'record.formInvalid': 'Form validation failed',
   'record.dateAfterToday': 'Date cannot be later than today',
   'record.dateBeforeOpening': 'Date cannot be earlier than the ledger opening {date}',
@@ -1652,4 +1656,10 @@ export const en: Record<MessageKey, string> = {
   'syncP1.pendingCount': 'Pending {n}',
   'syncP1.deadCount': 'Dead letters {n}',
   'syncP1.queued': 'Requeued; retrying now',
+
+  // Offline continuation (batch 1a, P0-1): shell banner + write-entry "needs network" hint
+  'offline.banner': 'You are offline; showing cached data. It refreshes automatically when back online.',
+  'offline.needNetwork': 'This action requires a network connection.',
+  'offline.needNetworkChangePassword':
+    'Changing your password requires a network connection; please reconnect and retry',
 }

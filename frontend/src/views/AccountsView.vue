@@ -135,13 +135,15 @@ onMounted(() => {
     <header class="accts__hero fb-hero">
       <div class="accts__hero-top">
         <span class="accts__label">{{ t('accounts.title', { name: session.ledgerName }) }}</span>
-        <button type="button" class="accts__create" @click="openCreate">{{ t('accounts.create') }}</button>
+        <button type="button" class="accts__create" :disabled="session.isOffline" @click="openCreate">{{ t('accounts.create') }}</button>
       </div>
     </header>
 
+    <p v-if="session.isOffline" class="accts__hint fb-muted" role="status">{{ t('offline.needNetwork') }}</p>
+
     <div v-if="loadError" class="fb-card accts__state accts__state--error">
       <p>{{ loadError }}</p>
-      <button class="fb-btn-ghost" type="button" @click="load">{{ t('common.reload') }}</button>
+      <button class="fb-btn-ghost" type="button" :disabled="session.isOffline" @click="load">{{ t('common.reload') }}</button>
     </div>
     <div v-else-if="loading" class="fb-card accts__state">{{ t('accounts.loading') }}</div>
 
@@ -171,6 +173,7 @@ onMounted(() => {
               v-if="!session.isViewer && !isClosed(row.account)"
               type="button"
               class="fb-btn-ghost accts__child"
+              :disabled="session.isOffline"
               @click="openAddChild(row.account)"
             >{{ t('accounts.addChild') }}</button>
           </li>

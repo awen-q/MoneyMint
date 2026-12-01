@@ -28,7 +28,9 @@ import {
 } from '@/core/m2'
 import { t } from '@/i18n'
 import { markDirty } from '@/stores/dataFreshness'
+import { useSessionStore } from '@/stores/session'
 
+const session = useSessionStore()
 const router = useRouter()
 
 const text = ref('')
@@ -135,6 +137,11 @@ async function runPreview(): Promise<void> {
   if (!hasText.value || busy.value) {
     return
   }
+  // D1：预检 / 执行 / 撤销都打服务端，离线必失败 —— 直接拒绝，不发请求。
+  if (session.isOffline) {
+    actionError.value = t('offline.needNetwork')
+    return
+  }
   busy.value = true
   actionError.value = ''
   result.value = null
@@ -151,6 +158,10 @@ async function runPreview(): Promise<void> {
 
 async function runImport(): Promise<void> {
   if (!hasText.value || busy.value) {
+    return
+  }
+  if (session.isOffline) {
+    actionError.value = t('offline.needNetwork')
     return
   }
   busy.value = true
@@ -170,6 +181,10 @@ async function runImport(): Promise<void> {
 
 async function runUndo(): Promise<void> {
   if (result.value === null || undoing.value || result.value.import_batch_id === '') {
+    return
+  }
+  if (session.isOffline) {
+    actionError.value = t('offline.needNetwork')
     return
   }
   undoing.value = true
@@ -199,6 +214,8 @@ function gotoLedgers(): void {
       }}</span>
     </header>
 
+    <!-- D1：导入全程是服务端写操作，离线时页面直接说明原因（路由守卫另有拦截） -->
+    <p v-if="session.isOffline" class="im__notice im__notice--warn js-offline-need-network" role="status">{{ t('offline.needNetwork') }}</p>
     <p v-if="actionError" class="im__notice" role="alert">{{ actionError }}</p>
 
     <!-- 目标切换 -->
@@ -241,7 +258,7 @@ function gotoLedgers(): void {
       ></textarea>
       <p v-if="filename !== ''" class="im__desc">{{ t('import.fileLoaded', { name: filename }) }}</p>
       <div class="im__buttons">
-        <button class="fb-btn-primary im__btn" type="button" :disabled="!hasText || busy" @click="runPreview">
+        <button class="fb-btn-primary im__btn" type="button" :disabled="!hasText || busy || session.isOffline" @click="runPreview">
           {{ busy ? t('import.parsing') : t('import.parsePreview') }}
         </button>
         <button class="fb-btn-ghost im__btn" type="button" :disabled="busy" @click="clearInput">{{ t('import.clear') }}</button>
@@ -331,7 +348,7 @@ function gotoLedgers(): void {
           </p>
         </div>
         <div class="im__buttons">
-          <button class="fb-btn-primary im__btn" type="button" :disabled="busy" @click="runImport">
+          <button class="fb-btn-primary im__btn" type="button" :disabled="busy || session.isOffline" @click="runImport">
             {{ busy ? t('import.importing') : t('import.execute') }}
           </button>
           <button class="fb-btn-ghost im__btn" type="button" :disabled="busy" @click="clearInput">{{ t('import.cancel') }}</button>
@@ -364,7 +381,7 @@ function gotoLedgers(): void {
           <button
             class="fb-btn-ghost im__btn"
             type="button"
-            :disabled="undoing"
+            :disabled="undoing || session.isOffline"
             @click="runUndo"
           >{{ undoing ? t('import.undoing') : t('import.undo') }}</button>
           <button class="fb-btn-ghost im__btn" type="button" @click="clearInput">{{ t('import.importAnother') }}</button>
@@ -398,6 +415,8 @@ function gotoLedgers(): void {
 .im__reject h2 { color: var(--fb-danger); }
 .im__desc { margin: 0 0 8px; font-size: 11px; color: var(--fb-sub); line-height: 1.7; }
 .im__notice { margin: 10px 0 0; padding: 8px 12px; border-radius: var(--fb-radius-input); font-size: 12px; background: var(--fb-danger-soft); color: var(--fb-danger-ink); }
+/* 修饰类必须写在本体之后（同优先级，靠顺序覆盖） */
+.im__notice--warn { background: var(--fb-warn-soft); color: var(--fb-warn-ink); }
 .im__file { display: block; margin: 10px 0; font-size: 12px; }
 .im__textarea { width: 100%; box-sizing: border-box; padding: 10px; border: 1.5px solid var(--fb-line); border-radius: var(--fb-radius-input); font-size: 12px; font-family: monospace; line-height: 1.6; resize: vertical; background: var(--fb-card); color: var(--fb-ink); }
 .im__buttons { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }

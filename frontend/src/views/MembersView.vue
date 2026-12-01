@@ -164,11 +164,12 @@ onMounted(() => { void load() })
     <template v-else>
       <div class="fb-card mem__toolbar">
         <span class="fb-muted">{{ t('members.totalMembers', { n: String(members.length) }) }}</span>
-        <button class="fb-btn-primary mem__btn" type="button" :disabled="busy" @click="openInvite">
+        <button class="fb-btn-primary mem__btn" type="button" :disabled="busy || session.isOffline" @click="openInvite">
           {{ t('members.invite') }}
         </button>
       </div>
 
+      <p v-if="session.isOffline" class="mem__notice mem__notice--err" role="status">{{ t('offline.needNetwork') }}</p>
       <p v-if="notice" class="mem__notice mem__notice--ok" role="status">{{ notice }}</p>
       <p v-if="actionError" class="mem__notice mem__notice--err" role="alert">{{ actionError }}</p>
 
@@ -187,7 +188,7 @@ onMounted(() => { void load() })
         </label>
         <div class="mem__actions">
           <button class="fb-btn-ghost" type="button" @click="inviteOpen = false">{{ t('members.cancel') }}</button>
-          <button class="fb-btn-primary" type="button" :disabled="busy" @click="submitInvite">{{ t('members.confirmInvite') }}</button>
+          <button class="fb-btn-primary" type="button" :disabled="busy || session.isOffline" @click="submitInvite">{{ t('members.confirmInvite') }}</button>
         </div>
       </div>
 
@@ -200,7 +201,7 @@ onMounted(() => { void load() })
         </label>
         <div class="mem__actions">
           <button class="fb-btn-ghost" type="button" @click="resetTarget = null">{{ t('members.cancel') }}</button>
-          <button class="fb-btn-primary" type="button" :disabled="busy" @click="submitReset">{{ t('members.confirmReset') }}</button>
+          <button class="fb-btn-primary" type="button" :disabled="busy || session.isOffline" @click="submitReset">{{ t('members.confirmReset') }}</button>
         </div>
       </div>
 
@@ -209,13 +210,13 @@ onMounted(() => { void load() })
         <p>{{ t('members.removeBody', { name: removeTarget.display_name || removeTarget.username }) }}</p>
         <div class="mem__actions">
           <button class="fb-btn-ghost" type="button" @click="removeTarget = null">{{ t('members.cancel') }}</button>
-          <button class="fb-btn-primary" type="button" :disabled="busy" @click="confirmRemove">{{ t('members.confirmRemove') }}</button>
+          <button class="fb-btn-primary" type="button" :disabled="busy || session.isOffline" @click="confirmRemove">{{ t('members.confirmRemove') }}</button>
         </div>
       </div>
 
       <div v-if="loadError" class="fb-card mem__state mem__state--err">
         <p>{{ t('members.loadFailed', { message: loadError }) }}</p>
-        <button class="fb-btn-ghost" type="button" @click="load">{{ t('members.reload') }}</button>
+        <button class="fb-btn-ghost" type="button" :disabled="session.isOffline" @click="load">{{ t('members.reload') }}</button>
       </div>
       <div v-else-if="loading" class="fb-card mem__state">{{ t('members.loading') }}</div>
       <div v-else-if="members.length === 0" class="fb-card mem__state">{{ t('members.empty') }}</div>
@@ -227,11 +228,11 @@ onMounted(() => { void load() })
             <small>@{{ member.username }} · {{ roleLabel(member.role) }}</small>
           </span>
           <template v-if="member.role !== 'owner'">
-            <button class="fb-btn-ghost mem__btn" type="button" :disabled="busy" @click="toggleRole(member)">
+            <button class="fb-btn-ghost mem__btn" type="button" :disabled="busy || session.isOffline" @click="toggleRole(member)">
               {{ member.role === 'viewer' ? t('members.setEditor') : t('members.setViewer') }}
             </button>
-            <button class="fb-btn-ghost mem__btn" type="button" :disabled="busy" @click="openReset(member)">{{ t('members.resetPassword') }}</button>
-            <button class="fb-btn-ghost mem__btn mem__btn--danger" type="button" :disabled="busy" @click="removeTarget = member">{{ t('members.remove') }}</button>
+            <button class="fb-btn-ghost mem__btn" type="button" :disabled="busy || session.isOffline" @click="openReset(member)">{{ t('members.resetPassword') }}</button>
+            <button class="fb-btn-ghost mem__btn mem__btn--danger" type="button" :disabled="busy || session.isOffline" @click="removeTarget = member">{{ t('members.remove') }}</button>
           </template>
         </div>
       </div>

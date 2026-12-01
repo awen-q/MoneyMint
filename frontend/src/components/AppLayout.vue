@@ -20,7 +20,7 @@
  * 底部留白 94px = 底栏 58（X-07 对齐设计 `--tabbar-h`）+ FAB 上溢 24 + 12 间隙。
  * `content` 与 `notice` 两处必须同步，否则末卡会被 FAB 压住（LO-03 的复发点）。
  */
-import { onMounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { t } from '@/i18n'
@@ -56,7 +56,17 @@ onMounted(() => {
   pwaHandle = registerServiceWorker(() => {
     updateReady.value = true
   })
+  window.addEventListener('online', onOnline)
 })
+
+onUnmounted(() => {
+  window.removeEventListener('online', onOnline)
+})
+
+/** 网络恢复：交由 store 清除离线标记并重校验（失败会重新标离线 / 401 则登出）。 */
+function onOnline(): void {
+  void session.handleOnline()
+}
 
 function applyUpdate(): void {
   if (pwaHandle !== null) {
@@ -136,6 +146,11 @@ function goChangePassword(): void {
         <button class="fb-btn-primary layout__update-btn" type="button" @click="applyUpdate">{{ t('shell.updateNow') }}</button>
       </div>
 
+      <!-- 批 1a：离线续用横幅（轻量、不遮挡；联网后自动消失，见 onOnline）。 -->
+      <div v-if="session.isOffline" class="layout__offline" role="status">
+        <span>{{ t('offline.banner') }}</span>
+      </div>
+
       <!-- 顶栏：品牌 + 账本行 + 待同步 / 隐私 / 更多（页名不放这里，见 LO-16） -->
       <ShellHead @more="openMore" />
 
@@ -212,6 +227,19 @@ function goChangePassword(): void {
 .layout__update-btn {
   flex-shrink: 0;
   padding: 4px 12px;
+  font-size: 12px;
+}
+
+/* 批 1a：离线横幅（与提示条同款深色底白字，轻量不遮挡） */
+.layout__offline {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 16px 0;
+  padding: 10px 14px;
+  border-radius: var(--fb-radius-input);
+  background: var(--fb-sidebar);
+  color: var(--fb-white);
   font-size: 12px;
 }
 

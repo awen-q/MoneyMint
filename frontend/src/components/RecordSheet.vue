@@ -54,6 +54,8 @@ import {
 import { catIcon, recordFundAccounts } from '@/core/accounts'
 import { buildBeanSnippet } from '@/core/bean'
 import { clearDraft, readDefaultAccounts, readDraft, setDefaultAccount, writeDraft, type DefaultAccountKind } from '@/core/storage'
+import { isSyntheticId, localToAccountView } from '@/core/sync/accountAdapter'
+import type { LocalAccount } from '@/core/sync/models'
 import { t } from '@/i18n'
 import { usePrivacyStore } from '@/stores/privacy'
 import { useRecordSheetStore } from '@/stores/recordSheet'
@@ -100,6 +102,13 @@ const accounts = ref<AccountView[]>([])
 const commodities = ref<string[]>([])
 const loading = ref(false)
 const loadError = ref('')
+/**
+ * 账户列表来自 IndexedDB 本地缓存（网络失败后的兜底）。批 1b / P0-2。
+ * 只影响提示文案与「编辑需联网」判定，不参与提交拦截——离线记账正是要放行的路径。
+ */
+const offlineHint = ref(false)
+/** 离线且本地缓存为空：给显式空态，绝不留白屏 / 无限加载。 */
+const offlineEmpty = ref(false)
 const submitting = ref(false)
 const submitError = ref('')
 const notice = ref('')
@@ -236,10 +245,29 @@ function accountNameOf(accountId: number): string {
   return t('record.accountFallback', { id: String(accountId) })
 }
 
+/** 本机待同步账户：离线兜底派生出来的合成负 id，且 uuid 是本地 `loc-*`。 */
+function isPendingSyncAccount(account: AccountView): boolean {
+  const uuid = account.uuid ?? ''
+  return isSyntheticId(account.id) && uuid.indexOf('loc-') === 0
+}
+
+/** 选择器展示名：待同步账户追加「待同步」后缀，与服务端账户一眼可分。 */
+function accountChipLabel(account: AccountView): string {
+  const label = accountLabel(account)
+  return isPendingSyncAccount(account) ? `${label} · ${t('record.pendingSyncBadge')}` : label
+}
+
 // ---------- 0.6.0 S6：编辑态（修改 = 冲正 + 新建） ----------
 const editingTxn = computed<TransactionView | null>(() => sheet.editingTxn)
 /** 用 != null 宽松判定：旧测试替身 / 异常环境下 editingTxn 为 undefined 时按新建态处理。 */
 const isEditing = computed(() => editingTxn.value != null)
+
+/**
+ * 编辑需联网（批 1b）：离线兜底账户带的是合成负 id，服务端交易的分录写的是自增 id，
+ * 两者匹配不上 → 预填出来的「账户」在下拉里根本不存在，保存会造出引用空账户的新交易。
+ * 因此离线时显式禁用编辑入口，而不是让用户提交后才失败。
+ */
+const editNeedsNetwork = computed(() => isEditing.value && (offlineHint.value || session.isOffline === true))
 
 const form = reactive<RecordForm>({
   kind: 'expense',
@@ -555,7 +583,8 @@ const preview = computed<PostingDraft[]>(() => {
 })
 const previewError = computed<string>(() => {
   if (accounts.value.length === 0) {
-    return t('record.loadingAccounts')
+    // 离线且本地无缓存：说清「为什么不能记」，而不是一直显示「加载中」。
+    return offlineEmpty.value ? t('record.offlineNoAccounts') : t('record.loadingAccounts')
   }
   if (advancedMode.value) {
     return ''
@@ -644,6 +673,8 @@ const canSubmit = computed(
     accounts.value.length > 0 &&
     session.ledgerId !== null &&
     !session.isViewer &&
+    // 离线编辑显式禁用（批 1b）：离线账户是合成负 id，无法映射到服务端交易的分录。
+    !editNeedsNetwork.value &&
     (advancedMode.value ? advancedCanSubmit.value : preview.value.length > 0),
 )
 
@@ -877,32 +908,125 @@ function rememberDefaults(): void {
   }
 }
 
+/**
+ * 账户就绪后的默认值补齐（在线 / 离线兜底共用一份，避免两套口径漂移）。
+ * 编辑态只做预填；新建态先套「默认账户记忆」，再逐字段回退首个可用账户。
+ */
+function applyAccountDefaults(): void {
+  if (isEditing.value) {
+    prefillFromEditTxn()
+    return
+  }
+  applyDefaultAccounts()
+  if (form.fundAccountId === null && fundAccounts.value.length > 0) {
+    form.fundAccountId = fundAccounts.value[0].id
+  }
+  if (form.categoryAccountId === null && categoryOptions.value.length > 0) {
+    form.categoryAccountId = categoryOptions.value[0].id
+  }
+  if (form.transferFromAccountId === null && fundAccounts.value.length > 0) {
+    form.transferFromAccountId = fundAccounts.value[0].id
+  }
+  if (form.transferToAccountId === null && fundAccounts.value.length > 1) {
+    form.transferToAccountId = fundAccounts.value[1].id
+  }
+}
+
+/** 读 IndexedDB 账户快照（同步层只读薄封装；任何异常都退化成空数组）。 */
+async function readCachedAccounts(): Promise<LocalAccount[]> {
+  try {
+    return await useSyncStore().getCachedAccounts()
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 网络成功时把**本机未同步账户**并入列表（批 1b / P0-2）。
+ *
+ * 只追加 `uuid` 以 `loc-` 开头、且服务端列表里还不存在的账户：push 成功后本地
+ * 会按 server_uuid 重映射，这些账户下次自然消失。服务端账户一个都不重复追加
+ * （按 uuid 去重，再按合成 id 兜一层，脏数据也不会出现两行）。
+ */
+async function mergePendingAccounts(serverAccounts: AccountView[]): Promise<AccountView[]> {
+  const merged: AccountView[] = serverAccounts.slice()
+  const knownUuids = new Set<string>()
+  for (const account of merged) {
+    if (typeof account.uuid === 'string' && account.uuid !== '') {
+      knownUuids.add(account.uuid)
+    }
+  }
+  const appendedIds = new Set<number>()
+  for (const local of await readCachedAccounts()) {
+    const uuid = typeof local.uuid === 'string' ? local.uuid : ''
+    if (uuid.indexOf('loc-') !== 0 || knownUuids.has(uuid)) {
+      continue
+    }
+    const view = localToAccountView(local)
+    if (appendedIds.has(view.id)) {
+      continue
+    }
+    appendedIds.add(view.id)
+    knownUuids.add(uuid)
+    merged.push(view)
+  }
+  return merged
+}
+
+/**
+ * 网络失败兜底（批 1b / P0-2）：改用 IndexedDB 账户快照渲染选择器。
+ *
+ * 缓存为空时给显式空态（`offlineEmpty`），保留「重试」按钮；有缓存则把提示
+ * 置为 `offlineHint` 并照常补默认账户，让用户离线也能记一笔。
+ */
+async function loadCachedAccountsFallback(): Promise<void> {
+  const cached = await readCachedAccounts()
+  loadError.value = ''
+  if (cached.length === 0) {
+    accounts.value = []
+    offlineHint.value = false
+    offlineEmpty.value = true
+    // 复用既有红条 + 「重试」按钮：文案换成可操作的空态，不留白屏也不无限转圈。
+    loadError.value = t('record.offlineNoAccounts')
+    return
+  }
+  accounts.value = cached.map((local) => localToAccountView(local))
+  offlineHint.value = true
+  offlineEmpty.value = false
+  try {
+    applyAccountDefaults()
+  } catch {
+    // 兜底路径同样不允许「补默认值失败」把已经可用的本地账户列表打回空。
+    loadError.value = t('record.loadAccountsFailed')
+  }
+}
+
+/**
+ * 账户列表三段式加载（批 1b / P0-2）：
+ * ① 先打网络（原行为），成功则并入本机 `loc-*` 待同步账户；
+ * ② 网络失败 → IndexedDB 快照兜底，带「离线」提示；
+ * ③ 快照也为空 → 显式空态「暂无可用账户，请联网后重试」，不留白屏 / 无限加载。
+ */
 async function loadAccounts(): Promise<void> {
   loading.value = true
   loadError.value = ''
+  offlineEmpty.value = false
   try {
     const res = await accountApi.list()
-    accounts.value = Array.isArray(res.accounts) ? res.accounts : []
-    if (isEditing.value) {
-      prefillFromEditTxn()
-      loading.value = false
-      return
-    }
-    applyDefaultAccounts()
-    if (form.fundAccountId === null && fundAccounts.value.length > 0) {
-      form.fundAccountId = fundAccounts.value[0].id
-    }
-    if (form.categoryAccountId === null && categoryOptions.value.length > 0) {
-      form.categoryAccountId = categoryOptions.value[0].id
-    }
-    if (form.transferFromAccountId === null && fundAccounts.value.length > 0) {
-      form.transferFromAccountId = fundAccounts.value[0].id
-    }
-    if (form.transferToAccountId === null && fundAccounts.value.length > 1) {
-      form.transferToAccountId = fundAccounts.value[1].id
-    }
-  } catch (err) {
-    loadError.value = err instanceof ApiError ? err.message : t('record.loadAccountsFailed')
+    const serverAccounts: AccountView[] = Array.isArray(res.accounts) ? res.accounts : []
+    accounts.value = await mergePendingAccounts(serverAccounts)
+    offlineHint.value = false
+  } catch {
+    // 网络层失败：走本地兜底（缓存为空则给显式空态）。
+    await loadCachedAccountsFallback()
+    loading.value = false
+    return
+  }
+  try {
+    applyAccountDefaults()
+  } catch {
+    // 默认账户补齐异常（记忆损坏 / 账户被并发删除）不得丢掉已加载的账户列表。
+    loadError.value = t('record.loadAccountsFailed')
   } finally {
     loading.value = false
   }
@@ -941,7 +1065,8 @@ function selectedId(event: Event): number | null {
     return null
   }
   const id = Number(target.value)
-  return Number.isSafeInteger(id) && id > 0 ? id : null
+  // 批 1b：离线兜底账户用合成负 id，不能再用 `id > 0` 过滤掉；只排除 0 / 非整数。
+  return Number.isSafeInteger(id) && id !== 0 ? id : null
 }
 
 function onCategorySelect(event: Event): void {
@@ -1652,6 +1777,11 @@ async function submit(continueAfter: boolean): Promise<void> {
     submitError.value = t('record.errNoLedger')
     return
   }
+  // 离线编辑显式拒绝（批 1b）：UI 已禁用入口，这里再兜一层（键盘动作键 / 事件绕过）。
+  if (editNeedsNetwork.value) {
+    submitError.value = t('record.errEditOffline')
+    return
+  }
 
   let postings: PostingDraft[]
   if (advancedMode.value) {
@@ -1710,6 +1840,21 @@ async function submit(continueAfter: boolean): Promise<void> {
     return
   }
 
+  // 离线兜底不变量（批 1b）：分录里只要有合成负 id 账户，就只可能写本地队列。
+  // 服务端根本没有这些账户，发 create 只会拿到 account_not_found 死信。
+  const hasSyntheticAccount = payload.postings.some((posting) => isSyntheticId(posting.account_id))
+  if (hasSyntheticAccount) {
+    submitting.value = true
+    try {
+      if (!(await saveOfflineAndNotify(payload))) {
+        submitError.value = t('record.errSaveFailed')
+      }
+    } finally {
+      submitting.value = false
+    }
+    return
+  }
+
   if (idempotencyKey === null || (lastPayloadJson !== '' && lastPayloadJson !== payloadJson)) {
     idempotencyKey = newIdempotencyKey()
   }
@@ -1736,14 +1881,7 @@ async function submit(continueAfter: boolean): Promise<void> {
     }
   } catch (err) {
     if (err instanceof ApiError && err.code === 'network_error') {
-      const offlineUuid = await saveOffline(payload)
-      if (offlineUuid !== null) {
-        clearDraftIfPossible()
-        resetIdempotencyKey()
-        rememberDefaults()
-        receipt.value = buildReceipt('offline', payload, offlineUuid)
-        notice.value = t('record.statusOffline')
-        showSuccess.value = true
+      if (await saveOfflineAndNotify(payload)) {
         return
       }
     }
@@ -1759,7 +1897,30 @@ async function submit(continueAfter: boolean): Promise<void> {
   }
 }
 
-/** 离线保存：account_id → account_uuid，本地落库并入待推队列。 */
+/**
+ * 离线落库 + 票面反馈（两条离线路径共用：网络错误兜底 / 分录含离线账户）。
+ * 返回 true 表示已入队并展示成功票面；false 表示账户 uuid 解析失败（未落库）。
+ */
+async function saveOfflineAndNotify(payload: CreateTransactionRequest): Promise<boolean> {
+  const offlineUuid = await saveOffline(payload)
+  if (offlineUuid === null) {
+    return false
+  }
+  clearDraftIfPossible()
+  resetIdempotencyKey()
+  rememberDefaults()
+  receipt.value = buildReceipt('offline', payload, offlineUuid)
+  notice.value = t('record.statusOffline')
+  showSuccess.value = true
+  return true
+}
+
+/**
+ * 离线保存：account_id → account_uuid，本地落库并入待推队列。
+ *
+ * 批 1b 起离线账户的 id 是合成负数（`core/sync/accountAdapter`），但 uuid 就是
+ * 本地 `loc-*` / 服务端 uuid 原值，所以这里照旧按 id 找账户即可。
+ */
 async function saveOffline(payload: CreateTransactionRequest): Promise<string | null> {
   const syncStore = useSyncStore()
   const uuidPostings: Array<{ account_uuid: string; commodity: string; amount: string }> = []
@@ -2122,8 +2283,16 @@ watch(
           </div>
         </div>
 
-        <div v-if="loadError" class="rs-alert rs-alert--error">
+        <div v-if="loadError" class="rs-alert rs-alert--error" :data-offline-empty="offlineEmpty ? '1' : '0'">
           {{ loadError }}<button type="button" @click="loadAccounts">{{ t('common.retry') }}</button>
+        </div>
+        <!-- 批 1b：账户来自 IndexedDB 快照（轻量提示，不用弹窗） -->
+        <div v-if="offlineHint" class="rs-alert rs-alert--warn js-offline-hint" role="status">
+          {{ t('record.offlineAccountsHint') }}
+        </div>
+        <!-- 批 1b：离线编辑必须联网，否则保存会造出引用空账户的新交易 -->
+        <div v-if="editNeedsNetwork" class="rs-alert rs-alert--warn js-edit-offline" role="alert">
+          {{ t('record.errEditOffline') }}
         </div>
         <div v-if="submitError" class="rs-alert rs-alert--error" role="alert">{{ submitError }}</div>
         <div v-if="advancedError" class="rs-alert rs-alert--error" role="alert">{{ advancedError }}</div>
@@ -2220,7 +2389,7 @@ watch(
                   @click="selectCategory(cat.id)"
                 >
                   <span class="rs-cat__icon" :style="cat.color === undefined ? undefined : { color: cat.color }">{{ catIcon(cat) }}</span>
-                  <span class="rs-cat__name">{{ accountLabel(cat) }}</span>
+                  <span class="rs-cat__name">{{ accountChipLabel(cat) }}</span>
                   <span class="rs-cat__mono">{{ cat.name }}</span>
                 </button>
                 <p v-if="rootCategories.length === 0" class="rs-muted">
@@ -2239,7 +2408,7 @@ watch(
                   data-act="cat"
                   :data-cat="sub.id"
                   @click="selectCategory(sub.id)"
-                >{{ catIcon(sub) }} {{ accountLabel(sub) }}</button>
+                >{{ catIcon(sub) }} {{ accountChipLabel(sub) }}</button>
                 <button type="button" class="rs-subcat rs-subcat--all" data-popover="category" @click="togglePopover('category', $event)">{{ t('record.allCategories') }}</button>
               </div>
               <div v-else class="cat-more">
@@ -2272,7 +2441,7 @@ watch(
                   <select class="rs-select" :value="transferFromValue" data-field="from" data-role="input" :aria-label="t('record.transferOutLabel')" @change="onTransferFrom">
                     <option value="">{{ t('record.selectTransferOut') }}</option>
                     <option v-for="acc in fundAccounts" :key="acc.id" :value="String(acc.id)">
-                      {{ accountLabel(acc) }} · {{ acc.name }}（{{ balanceText(acc) }}）
+                      {{ accountChipLabel(acc) }} · {{ acc.name }}（{{ balanceText(acc) }}）
                     </option>
                   </select>
                 </div>
@@ -2286,7 +2455,7 @@ watch(
                   <select class="rs-select" :value="transferToValue" data-field="to" data-role="input" :aria-label="t('record.transferInLabel')" @change="onTransferTo">
                     <option value="">{{ t('record.selectTransferIn') }}</option>
                     <option v-for="acc in fundAccounts" :key="acc.id" :value="String(acc.id)">
-                      {{ accountLabel(acc) }} · {{ acc.name }}（{{ balanceText(acc) }}）
+                      {{ accountChipLabel(acc) }} · {{ acc.name }}（{{ balanceText(acc) }}）
                     </option>
                   </select>
                 </div>
@@ -2389,7 +2558,7 @@ watch(
                     @click="selectFundAccount(acc.id)"
                   >
                     <span class="pop-row__icon">{{ catIcon(acc) }}</span>
-                    <span class="pop-row__main">{{ accountLabel(acc) }} <b>{{ balanceText(acc) }}</b></span>
+                    <span class="pop-row__main">{{ accountChipLabel(acc) }} <b>{{ balanceText(acc) }}</b></span>
                     <code class="pop-row__mono">{{ acc.name }}</code>
                     <span v-if="(fundPopoverTarget === 'from' ? form.transferFromAccountId : fundPopoverTarget === 'to' ? form.transferToAccountId : form.fundAccountId) === acc.id" class="pop-row__check">✓</span>
                   </button>
@@ -2404,7 +2573,7 @@ watch(
                     >
                       <option value="">{{ t('record.selectFund') }}</option>
                       <option v-for="acc in fundAccounts" :key="acc.id" :value="String(acc.id)">
-                        {{ accountLabel(acc) }} · {{ acc.name }}（{{ balanceText(acc) }}）
+                        {{ accountChipLabel(acc) }} · {{ acc.name }}（{{ balanceText(acc) }}）
                       </option>
                     </select>
                   </label>
@@ -2489,7 +2658,7 @@ watch(
                       @click="selectCategory(cat.id)"
                     >
                       <span class="pop-row__icon">{{ catIcon(cat) }}</span>
-                      <span class="pop-row__main">{{ accountLabel(cat) }}</span>
+                      <span class="pop-row__main">{{ accountChipLabel(cat) }}</span>
                       <code class="pop-row__mono">{{ cat.name }}</code>
                       <span v-if="form.categoryAccountId === cat.id" class="pop-row__check">✓</span>
                     </button>
@@ -2505,7 +2674,7 @@ watch(
                     >
                       <option value="">{{ t('record.selectOtherCategory') }}</option>
                       <option v-for="cat in categoryOptions" :key="cat.id" :value="String(cat.id)">
-                        {{ accountLabel(cat) }} · {{ cat.name }}
+                        {{ accountChipLabel(cat) }} · {{ cat.name }}
                       </option>
                     </select>
                   </label>
@@ -3010,6 +3179,12 @@ watch(
 .rs-alert--error {
   background: var(--fb-danger-soft);
   color: var(--fb-danger);
+}
+
+/* 批 1b：离线提示 / 编辑需联网（轻量、非阻断） */
+.rs-alert--warn {
+  background: var(--fb-warn-soft);
+  color: var(--fb-warn-ink);
 }
 
 .rs-alert button {

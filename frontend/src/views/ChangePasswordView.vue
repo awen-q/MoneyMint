@@ -9,6 +9,7 @@ import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { ApiError } from '@/api/errors'
+import { t } from '@/i18n'
 import PasswordInput from '@/components/PasswordInput.vue'
 import { useSessionStore } from '@/stores/session'
 
@@ -96,8 +97,16 @@ async function logout(): Promise<void> {
       </label>
 
       <p v-if="error" class="pwd__error" role="alert">{{ error }}</p>
+      <!--
+        D3：真正断网（isOffline）才拦保存。强改密态（428）本身**不是**离线 ——
+        session 已把 428 从 offline 里摘出去，所以这里不会误禁在线用户。
+        离线禁用时必须给出「为什么」，不能只留一个灰按钮。
+      -->
+      <p v-if="session.isOffline" class="pwd__banner js-offline-need-network" role="status">
+        {{ session.mustChangePassword ? t('offline.needNetworkChangePassword') : t('offline.needNetwork') }}
+      </p>
 
-      <button class="fb-btn-primary pwd__submit" type="submit" :disabled="busy">
+      <button class="fb-btn-primary pwd__submit js-pwd-submit" type="submit" :disabled="busy || session.isOffline">
         {{ busy ? '保存中…' : '保存新密码' }}
       </button>
       <button class="pwd__logout" type="button" @click="logout">退出登录</button>

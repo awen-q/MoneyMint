@@ -21,7 +21,7 @@ import { subscribeDataChange as subscribeCrossTabChange } from '@/core/sync/data
 import { MemorySyncStore, type SyncStore } from '@/core/sync/localStore'
 import { IdbSyncStore } from '@/core/sync/idbStore'
 import { isRetryingPending } from '@/core/sync/models'
-import type { LocalTxn, PendingChange, PendingEntry } from '@/core/sync/models'
+import type { LocalAccount, LocalTxn, PendingChange, PendingEntry } from '@/core/sync/models'
 import { configureTagMergeStore, tagMergeCoordinator } from '@/core/tagEvents/reconciler'
 import { markDirty } from '@/stores/dataFreshness'
 
@@ -201,6 +201,27 @@ export const useSyncStore = defineStore('sync', () => {
     deadCount.value = deadItems.value.length
   }
 
+  /**
+   * 账户本地兜底（批 1b / P0-2）：读 IndexedDB 里的账户快照。
+   *
+   * 记账页断网时用它渲染账户选择器（uuid → 合成负数 id，见
+   * `core/sync/accountAdapter`）。这是一层**只读薄封装**：
+   * - 不新增 `SyncStore` 接口方法，只复用 `ensureStore()` + `getAllAccounts()`；
+   * - 未选账本、存储打开失败（隐私模式 / 配额 / 无 IndexedDB）一律返回 `[]`，
+   *   绝不抛错——离线兜底本身不能因为读缓存失败把记账页打挂。
+   */
+  async function getCachedAccounts(): Promise<LocalAccount[]> {
+    try {
+      const ledgerId = getLedgerId()
+      if (ledgerId === null) return []
+      const store = await ensureStore()
+      const rows = await store.getAllAccounts(ledgerId)
+      return Array.isArray(rows) ? rows.slice() : []
+    } catch {
+      return []
+    }
+  }
+
   /** 离线兜底：本地落一笔交易并入队（AC-04）。uuid 为本地 `loc-*` 生成。 */
   async function recordTxnOffline(txn: LocalTxn, pending: PendingChange): Promise<void> {
     const engine = await ensureEngine()
@@ -277,6 +298,7 @@ export const useSyncStore = defineStore('sync', () => {
     bootstrap,
     syncNow,
     loadQueues,
+    getCachedAccounts,
     recordTxnOffline,
     retryPending,
     reviveDead,

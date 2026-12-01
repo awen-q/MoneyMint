@@ -504,10 +504,11 @@ onMounted(() => {
             v-model="customAscii"
             :placeholder="t('categories.asciiPlaceholder')"
           />
-          <button type="button" class="fb-btn-primary cats__submit" :disabled="creating || session.isViewer" @click="createCategory">
+          <button type="button" class="fb-btn-primary cats__submit" :disabled="creating || session.isViewer || session.isOffline" @click="createCategory">
             {{ creating ? t('categories.creating') : t('categories.create') }}
           </button>
         </div>
+        <p v-if="session.isOffline" class="cats__hint cats__hint--warn" role="status">{{ t('offline.needNetwork') }}</p>
         <p class="cats__hint">
           {{ t('categories.hint') }}
         </p>
@@ -523,7 +524,7 @@ onMounted(() => {
             v-for="(row, index) in group.rows"
             :key="row.account.id"
             class="cats__row"
-            draggable="true"
+            :draggable="!session.isOffline"
             :style="{ paddingLeft: row.depth * 14 + 'px' }"
             @dragstart="onDragStart(group.type, index, $event)"
             @dragover="onDragOver"
@@ -549,13 +550,13 @@ onMounted(() => {
               v-if="!session.isViewer"
               type="button"
               class="cats__edit"
-              :disabled="busyUuid !== null"
+              :disabled="busyUuid !== null || session.isOffline"
               @click="askEdit(row.account)"
             >{{ t('common.edit') }}</button>
             <button
               type="button"
               class="cats__delete"
-              :disabled="busyUuid !== null || session.isViewer"
+              :disabled="busyUuid !== null || session.isViewer || session.isOffline"
               @click="askDelete(row.account)"
             >{{ t('common.delete') }}</button>
           </li>

@@ -229,9 +229,11 @@ onMounted(() => {
       <span class="cmd__label">{{ t('commodities.title', { commodity: session.defaultCommodity }) }}</span>
     </header>
 
+    <p v-if="session.isOffline" class="cmd__notice cmd__notice--err" role="status">{{ t('offline.needNetwork') }}</p>
+
     <div v-if="loadError" class="fb-card cmd__state cmd__state--error">
       <p>{{ loadError }}</p>
-      <button class="fb-btn-ghost" type="button" @click="load">{{ t('commodities.reload') }}</button>
+      <button class="fb-btn-ghost" type="button" :disabled="session.isOffline" @click="load">{{ t('commodities.reload') }}</button>
     </div>
     <div v-else-if="loading" class="fb-card cmd__state">{{ t('commodities.loading') }}</div>
 
@@ -266,7 +268,7 @@ onMounted(() => {
                   <button
                     class="fb-btn-ghost cmd__del"
                     type="button"
-                    :disabled="busy"
+                    :disabled="busy || session.isOffline"
                     @click="remove(row)"
                   >{{ t('commodities.delete') }}</button>
                 </td>
@@ -287,7 +289,7 @@ onMounted(() => {
             <span>{{ t('commodities.nameLabel') }}</span>
             <input v-model="newName" class="fb-input" type="text" :placeholder="t('commodities.namePlaceholder')" />
           </label>
-          <button class="fb-btn-primary" type="button" :disabled="busy" @click="submitCreate">
+          <button class="fb-btn-primary" type="button" :disabled="busy || session.isOffline" @click="submitCreate">
             {{ busy ? t('commodities.working') : t('commodities.add') }}
           </button>
         </div>

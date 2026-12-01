@@ -76,6 +76,11 @@ async function runPreview(): Promise<void> {
   if (file.value === null || busy.value) {
     return
   }
+  // D1：预检 / 执行还原都是服务端全库级操作，离线必失败 —— 直接拒绝，不发请求。
+  if (session.isOffline) {
+    actionError.value = t('offline.needNetwork')
+    return
+  }
   busy.value = true
   actionError.value = ''
   try {
@@ -91,6 +96,10 @@ async function runPreview(): Promise<void> {
 
 async function runRestore(): Promise<void> {
   if (file.value === null || !confirmUnlocked.value || busy.value) {
+    return
+  }
+  if (session.isOffline) {
+    actionError.value = t('offline.needNetwork')
     return
   }
   busy.value = true
@@ -126,6 +135,8 @@ function backToLogin(): void {
     </div>
 
     <template v-else>
+      <!-- D1：恢复向导全程是服务端写操作，离线时页面直接说明原因（路由守卫另有拦截） -->
+      <p v-if="session.isOffline" class="rs__notice rs__notice--warn js-offline-need-network" role="status">{{ t('offline.needNetwork') }}</p>
       <p v-if="actionError" class="rs__notice" role="alert">{{ actionError }}</p>
 
       <!-- 第 1 步：选择备份文件 -->
@@ -140,7 +151,7 @@ function backToLogin(): void {
           @change="onFileChange"
         />
         <div class="rs__buttons">
-          <button class="fb-btn-primary rs__btn" type="button" :disabled="file === null || busy" @click="runPreview">
+          <button class="fb-btn-primary rs__btn" type="button" :disabled="file === null || busy || session.isOffline" @click="runPreview">
             {{ busy ? t('restore.previewing') : t('restore.startPreview') }}
           </button>
         </div>
@@ -179,7 +190,7 @@ function backToLogin(): void {
             <input v-model="confirmText" class="rs__input" type="text" autocomplete="off" :placeholder="RESTORE_CONFIRM_WORD" />
           </label>
           <div class="rs__buttons">
-            <button class="fb-btn-primary rs__btn" type="button" :disabled="!confirmUnlocked || busy" @click="runRestore">
+            <button class="fb-btn-primary rs__btn" type="button" :disabled="!confirmUnlocked || busy || session.isOffline" @click="runRestore">
               {{ busy ? t('restore.restoring') : t('restore.execute') }}
             </button>
             <button class="fb-btn-ghost rs__btn" type="button" :disabled="busy" @click="reset">{{ t('restore.cancel') }}</button>
@@ -220,6 +231,8 @@ function backToLogin(): void {
 .rs__reject h2 { color: var(--fb-danger); }
 .rs__desc { margin: 0 0 8px; font-size: 11px; color: var(--fb-sub); line-height: 1.7; }
 .rs__notice { margin: 10px 0 0; padding: 8px 12px; border-radius: var(--fb-radius-input); font-size: 12px; background: var(--fb-danger-soft); color: var(--fb-danger-ink); }
+/* 修饰类必须写在本体之后（同优先级，靠顺序覆盖） */
+.rs__notice--warn { background: var(--fb-warn-soft); color: var(--fb-warn-ink); }
 .rs__file { display: block; margin: 10px 0; font-size: 12px; }
 .rs__buttons { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .rs__btn { padding: 6px 12px; font-size: 12px; }

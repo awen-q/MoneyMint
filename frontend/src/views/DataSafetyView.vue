@@ -187,6 +187,7 @@ onMounted(() => { void loadBackups() })
       <span class="ds__title">{{ t('dataSafety.title') }}</span>
     </header>
 
+    <p v-if="session.isOffline" class="ds__notice ds__notice--err" role="status">{{ t('offline.needNetwork') }}</p>
     <p v-if="notice" class="ds__notice ds__notice--ok" role="status">{{ notice }}</p>
     <p v-if="actionError" class="ds__notice ds__notice--err" role="alert">{{ actionError }}</p>
 
@@ -201,11 +202,11 @@ onMounted(() => { void loadBackups() })
       <h2>{{ t('dataSafety.exportTitle') }}</h2>
       <p class="ds__desc">{{ t('dataSafety.exportDesc') }}</p>
       <div class="ds__buttons">
-        <button class="fb-btn-primary ds__btn" type="button" :disabled="checking" @click="exportFile('beancount')">
+        <button class="fb-btn-primary ds__btn" type="button" :disabled="checking || session.isOffline" @click="exportFile('beancount')">
           {{ checking ? t('dataSafety.checking') : t('dataSafety.exportBeancount') }}
         </button>
-        <button class="fb-btn-ghost ds__btn" type="button" :disabled="checking" @click="exportFile('archive')">{{ t('dataSafety.exportArchive') }}</button>
-        <button class="fb-btn-ghost ds__btn" type="button" @click="exportCsv">{{ t('dataSafety.exportCsv') }}</button>
+        <button class="fb-btn-ghost ds__btn" type="button" :disabled="checking || session.isOffline" @click="exportFile('archive')">{{ t('dataSafety.exportArchive') }}</button>
+        <button class="fb-btn-ghost ds__btn" type="button" :disabled="session.isOffline" @click="exportCsv">{{ t('dataSafety.exportCsv') }}</button>
       </div>
     </div>
 
@@ -214,9 +215,11 @@ onMounted(() => { void loadBackups() })
       <p class="ds__desc">{{ t('dataSafety.importDesc') }}</p>
       <p class="ds__desc">{{ t('dataSafety.revivalNote') }}</p>
       <div class="ds__buttons">
-        <button class="fb-btn-primary ds__btn" type="button" @click="goImport">{{ t('dataSafety.goImport') }}</button>
-        <button v-if="isAdmin" class="fb-btn-ghost ds__btn" type="button" @click="goRestore">{{ t('dataSafety.goRestore') }}</button>
+        <button class="fb-btn-primary ds__btn" type="button" :disabled="session.isOffline" @click="goImport">{{ t('dataSafety.goImport') }}</button>
+        <button v-if="isAdmin" class="fb-btn-ghost ds__btn" type="button" :disabled="session.isOffline" @click="goRestore">{{ t('dataSafety.goRestore') }}</button>
       </div>
+      <!-- D1：导入 / 还原是纯服务端写操作，离线必失败，就近说明原因 -->
+      <p v-if="session.isOffline" class="fb-muted">{{ t('offline.needNetwork') }}</p>
     </div>
 
     <!-- 备份：仅系统管理员渲染 -->
@@ -228,7 +231,7 @@ onMounted(() => { void loadBackups() })
       <p v-if="backupLoading" class="ds__state">{{ t('dataSafety.loadingBackups') }}</p>
       <template v-else>
         <p v-if="backupError" class="ds__err">{{ backupError }}
-          <button class="fb-btn-ghost ds__btn" type="button" @click="loadBackups">{{ t('dataSafety.retry') }}</button>
+          <button class="fb-btn-ghost ds__btn" type="button" :disabled="session.isOffline" @click="loadBackups">{{ t('dataSafety.retry') }}</button>
         </p>
         <p v-else-if="items.length === 0" class="ds__state">
           {{ t('dataSafety.noBackups') }}
@@ -245,11 +248,12 @@ onMounted(() => { void loadBackups() })
         <p class="ds__desc">{{ t('dataSafety.revivalNote') }}</p>
 
         <div class="ds__buttons">
-          <button class="fb-btn-primary ds__btn" type="button" :disabled="backupBusy" @click="runBackup">{{ t('dataSafety.runBackup') }}</button>
+          <button class="fb-btn-primary ds__btn" type="button" :disabled="backupBusy || session.isOffline" @click="runBackup">{{ t('dataSafety.runBackup') }}</button>
           <button
             v-if="successfulItems.length > 0"
             class="fb-btn-ghost ds__btn"
             type="button"
+            :disabled="session.isOffline"
             @click="downloadBackup(successfulItems[0].name)"
           >{{ t('dataSafety.downloadLatest') }}</button>
           <button
@@ -281,6 +285,7 @@ onMounted(() => { void loadBackups() })
               v-if="backupSucceeded(item)"
               class="fb-btn-ghost ds__btn"
               type="button"
+              :disabled="session.isOffline"
               @click="downloadBackup(item.name)"
             >{{ t('dataSafety.download') }}</button>
           </li>

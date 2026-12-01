@@ -295,3 +295,129 @@ export function setDefaultAccount(ledgerId: number, kind: DefaultAccountKind, uu
 export function clearDefaultAccounts(ledgerId: number): void {
   removeKey(defaultAccountKey(ledgerId))
 }
+
+// ---------- 会话快照（批 1a：离线续用，P0-1） ----------
+
+/**
+ * 会话快照键。断网冷启时用它恢复登录态与账本清单，避免被踢回登录页。
+ * **绝不存 token / cookie / password**——凭据仍只走 httpOnly Cookie；本快照
+ * 只含渲染离线壳所需的非凭据字段。快照超时（7 天）或 401 即作废。
+ */
+export const SESSION_SNAPSHOT_KEY = 'fambean.session_snapshot'
+/** 快照有效期：7 天（毫秒）。超过即视为过期，必须重新在线校验。 */
+export const SESSION_SNAPSHOT_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+/** 快照里的用户（不含 role：role 是账本级，从 ledgers 派生，Me() 恒空串）。 */
+export interface SessionSnapshotUser {
+  id: number
+  username: string
+  display_name?: string
+  is_admin: boolean
+  must_change_password: boolean
+}
+
+/** 快照里的账本角色（与 api/types 的 LedgerRole 同值，刻意不 import 以保持本模块零耦合）。 */
+export type SessionSnapshotRole = 'owner' | 'editor' | 'viewer'
+
+/** 快照里的账本（只保留离线渲染必需字段）。 */
+export interface SessionSnapshotLedger {
+  id: number
+  name: string
+  role: SessionSnapshotRole
+  default_commodity?: string
+  opening_date: string
+}
+
+/** 会话快照结构：白名单字段，不含任何凭据。 */
+export interface SessionSnapshot {
+  user: SessionSnapshotUser
+  ledgers: SessionSnapshotLedger[]
+  /** 快照写入时刻（毫秒），用于 7 天有效期判定。 */
+  authedAt: number
+}
+
+/**
+ * 读取会话快照；不存在 / 损坏 / localStorage 不可用一律返回 null（绝不抛错）。
+ * 严格按白名单校验，任何必需字段缺失或类型不符都视为损坏，退化为纯在线行为。
+ */
+export function readSessionSnapshot(): SessionSnapshot | null {
+  const raw = readString(SESSION_SNAPSHOT_KEY)
+  if (raw === null || raw === '') {
+    return null
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return null
+    }
+    const record = parsed as Record<string, unknown>
+    if (typeof record.authedAt !== 'number') {
+      return null
+    }
+    const userRaw = record.user
+    if (typeof userRaw !== 'object' || userRaw === null || Array.isArray(userRaw)) {
+      return null
+    }
+    const userRecord = userRaw as Record<string, unknown>
+    if (
+      typeof userRecord.id !== 'number' ||
+      typeof userRecord.username !== 'string' ||
+      typeof userRecord.is_admin !== 'boolean' ||
+      typeof userRecord.must_change_password !== 'boolean'
+    ) {
+      return null
+    }
+    const user: SessionSnapshotUser = {
+      id: userRecord.id,
+      username: userRecord.username,
+      is_admin: userRecord.is_admin,
+      must_change_password: userRecord.must_change_password,
+    }
+    if (typeof userRecord.display_name === 'string') {
+      user.display_name = userRecord.display_name
+    }
+    const ledgers: SessionSnapshotLedger[] = []
+    if (Array.isArray(record.ledgers)) {
+      for (const item of record.ledgers) {
+        if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+          continue
+        }
+        const ledgerRecord = item as Record<string, unknown>
+        if (
+          typeof ledgerRecord.id !== 'number' ||
+          typeof ledgerRecord.name !== 'string' ||
+          typeof ledgerRecord.opening_date !== 'string'
+        ) {
+          continue
+        }
+        const role = ledgerRecord.role
+        if (role !== 'owner' && role !== 'editor' && role !== 'viewer') {
+          continue
+        }
+        const ledger: SessionSnapshotLedger = {
+          id: ledgerRecord.id,
+          name: ledgerRecord.name,
+          role,
+          opening_date: ledgerRecord.opening_date,
+        }
+        if (typeof ledgerRecord.default_commodity === 'string') {
+          ledger.default_commodity = ledgerRecord.default_commodity
+        }
+        ledgers.push(ledger)
+      }
+    }
+    return { user, ledgers, authedAt: record.authedAt }
+  } catch {
+    return null
+  }
+}
+
+/** 写入会话快照（只写白名单字段；localStorage 不可用时静默降级为纯在线）。 */
+export function writeSessionSnapshot(snapshot: SessionSnapshot): void {
+  writeString(SESSION_SNAPSHOT_KEY, JSON.stringify(snapshot))
+}
+
+/** 清除会话快照（登出 / 401 / 过期）。 */
+export function clearSessionSnapshot(): void {
+  removeKey(SESSION_SNAPSHOT_KEY)
+}

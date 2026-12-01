@@ -502,9 +502,10 @@ onMounted(() => {
         </template>
       </div>
 
+      <p v-if="session.isOffline" class="af-hint af-hint--warn">{{ t('offline.needNetwork') }}</p>
       <div class="af-foot">
         <button type="button" class="fb-btn-ghost" @click="close">{{ t('common.cancel') }}</button>
-        <button type="button" class="fb-btn-primary" :disabled="submitting || loading" @click="submit">
+        <button type="button" class="fb-btn-primary" :disabled="submitting || loading || session.isOffline" @click="submit">
           {{ submitting ? t('common.saving') : t('common.save') }}
         </button>
       </div>

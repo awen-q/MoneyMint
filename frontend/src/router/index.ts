@@ -249,6 +249,8 @@ router.beforeEach(async (to) => {
   if (to.meta.requiresAuth === true) {
     if (!session.isAuthenticated) {
       // Cookie 会话刷新后仍有效：先尝试 /api/auth/me 恢复（AC-32）。
+      // 批 1a（P0-1）：有未过期会话快照时 bootstrap() 会同步 resolve(true)（不 await 网络），
+      // 断网冷启也能进 App。此处刻意**不**因 isOffline 拦截——离线态同样放行。
       const ok = await session.bootstrap()
       if (!ok) {
         return { name: 'login', query: { redirect: to.fullPath } }
@@ -256,10 +258,10 @@ router.beforeEach(async (to) => {
     }
     // 428 强制改密态优先级最高：目标已是改密页就直接放行，绝不能再往下
     // 走到 needsInvite 判断。强改密态下 GET /api/ledgers 会被后端 428 拦截，
-    // refreshLedgers 的 catch 把账本清单清空，needsInvite 会误判为 true；
-    // 若此处不短路，change-password 会被改道 await-invite、await-invite 又被
-    // mustChangePassword 改道回 change-password，形成无限重定向（导航 abort，
-    // 页面卡在登录态，看起来就像「根本没实现 428 跳转」）。
+    // 冷启首屏的账本清单因此可能为空（D2 之后非 401 失败保留旧值，同样不可信），
+    // needsInvite 会误判为 true；若此处不短路，change-password 会被改道
+    // await-invite、await-invite 又被 mustChangePassword 改道回 change-password，
+    // 形成无限重定向（导航 abort，页面卡在登录态，看起来就像「根本没实现 428 跳转」）。
     if (session.mustChangePassword) {
       if (to.name === 'change-password') {
         return true
@@ -268,6 +270,12 @@ router.beforeEach(async (to) => {
     }
     if (session.needsInvite && to.name !== 'await-invite') {
       return { name: 'await-invite' }
+    }
+    // D1：导入 / 恢复向导是纯服务端写操作（恢复还是全库级），离线必然 network_error。
+    // 直接挡回数据安全页 —— 那里有「需联网后才能操作」的常驻提示与重试入口。
+    // 页面内按钮禁用是第二道防线（双保险），两者都不依赖对方。
+    if (session.isOffline && (to.name === 'import' || to.name === 'restore')) {
+      return { name: 'data-safety' }
     }
     // M2 恢复向导：全库级操作，非系统管理员一律挡回首页（视图内还有二次断言）。
     if (to.meta.adminOnly === true && session.user?.is_admin !== true) {
