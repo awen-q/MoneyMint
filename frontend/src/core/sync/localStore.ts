@@ -30,6 +30,8 @@ import type {
 import type { SyncChange } from '@/api/types'
 import { replayTagEvents } from '@/core/tagEvents/merge'
 import { notifyMergeSuccess } from '@/core/tagEvents/notice'
+// 库世代重置要一并作废 localStorage 里的窗口缓存（P0-3 / B）。
+import { clearTxnWindowCache } from '@/core/txnWindowCache'
 
 export const PENDING_BACKOFF_BASE_MS = 30_000
 export const PENDING_BACKOFF_MAX_MS = 60 * 60_000
@@ -509,6 +511,10 @@ export class MemorySyncStore implements SyncStore {
       if (key.startsWith(prefix)) this.tagBatches.delete(key)
     }
     this.meta.delete(`tagOpSeq.${ledgerId}`)
+    // D5+（P0-3 / B）：库世代重置后，localStorage 里的「当月窗口缓存」是**重置前**
+    // 的快照，必须一起作废——否则离线冷启会把还原前的旧账（服务端已不存在）当成
+    // 「上次同步的当月数据」回填。
+    clearTxnWindowCache(ledgerId)
   }
 
   async getTagBatch(ledgerId: number, uuid: string): Promise<TagEventBatch | null> {

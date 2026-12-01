@@ -70,6 +70,53 @@ export function removeKey(key: string): void {
   }
 }
 
+/**
+ * 按前缀列出所有键（缓存回收 / 批量清理用）。
+ *
+ * 只读遍历、不删除，调用方可以放心在拿到完整列表后再动手。
+ * localStorage 不可用 / 抛错一律返回空数组。
+ */
+export function keysWithPrefix(prefix: string): string[] {
+  const store = getStorage()
+  if (store === null) {
+    return []
+  }
+  try {
+    const keys: string[] = []
+    for (let i = 0; i < store.length; i += 1) {
+      const key = store.key(i)
+      if (key !== null && key.startsWith(prefix)) {
+        keys.push(key)
+      }
+    }
+    return keys
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 按前缀批量删除键（登出清账本数据用）。
+ *
+ * **先收集再删除**：边遍历 `store.key(i)` 边 removeItem 会漏键——每删一个键，
+ * 后面的索引全部前移，`i += 1` 会跳过紧邻的下一个匹配键。
+ *
+ * localStorage 不可用 / 抛错一律静默：清缓存失败不能阻塞登出流程。
+ */
+export function removeKeysWithPrefix(prefix: string): void {
+  const store = getStorage()
+  if (store === null) {
+    return
+  }
+  try {
+    for (const key of keysWithPrefix(prefix)) {
+      store.removeItem(key)
+    }
+  } catch {
+    // 静默降级。
+  }
+}
+
 /** 清理旧版 localStorage token，Cookie 化后不再需要。 */
 export function clearLegacyToken(): void {
   removeKey(LEGACY_TOKEN_KEY)

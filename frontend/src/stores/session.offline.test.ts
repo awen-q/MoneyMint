@@ -382,3 +382,47 @@ describe('D3：428 强改密不得被误判为离线', () => {
   })
 
 })
+
+describe('P0-3-A：会话中途断网识别（markOffline）', () => {
+  it('C-1 markOffline()：已认证态置 offline=true，isOffline 变 true', async () => {
+    // 前置：在线状态下 bootstrap 成功（offline=false）。
+    h.me.mockResolvedValue({ user: makeUser() })
+    h.list.mockResolvedValue({ ledgers: [makeLedger()] })
+
+    const store = useSessionStore()
+    await store.bootstrap()
+
+    expect(store.status).toBe('authenticated')
+    expect(store.offline).toBe(false)
+    expect(store.isOffline).toBe(false)
+
+    // 会话中途 WiFi 掉线：window offline 事件只能调 markOffline()。
+    store.markOffline()
+
+    expect(store.status).toBe('authenticated')
+    expect(store.offline).toBe(true)
+    expect(store.isOffline).toBe(true)
+    // 只翻转 offline，不得动 status / user / ledgers。
+    expect(store.user?.username).toBe('awen')
+    expect(store.ledgers).toHaveLength(1)
+    expect(store.ledgers[0]?.id).toBe(7)
+  })
+
+  it('C-1 markOffline()：guest 态 noop（offline 仍 false）', async () => {
+    // 前置：未登录（me() 401 → guest）。
+    h.me.mockRejectedValue(new ApiError(401, '未登录'))
+
+    const store = useSessionStore()
+    await store.bootstrap()
+
+    expect(store.status).toBe('guest')
+    expect(store.offline).toBe(false)
+
+    store.markOffline()
+
+    // 未认证时不该点亮离线状态，否则登录页会冒出「离线」横幅。
+    expect(store.status).toBe('guest')
+    expect(store.offline).toBe(false)
+    expect(store.isOffline).toBe(false)
+  })
+})

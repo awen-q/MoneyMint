@@ -18,6 +18,8 @@ import {
   type SyncSummary,
 } from '@/core/sync/engine'
 import { subscribeDataChange as subscribeCrossTabChange } from '@/core/sync/dataChangeChannel'
+// 无环：`core/txnWindowCache` 只依赖 `core/storage` 与 `api/types`。
+import { clearTxnWindowCache } from '@/core/txnWindowCache'
 import { MemorySyncStore, type SyncStore } from '@/core/sync/localStore'
 import { IdbSyncStore } from '@/core/sync/idbStore'
 import { isRetryingPending } from '@/core/sync/models'
@@ -50,6 +52,13 @@ function clearRuntimeError(): void {
  * 模块级注册一次，与 sync store 实例生命周期无关（页面存活期间始终有效）。
  */
 subscribeCrossTabChange((event) => {
+  // 跨 tab 的 quarantine 同样要作废窗口缓存：另一个 tab 还原了账本，本 tab 的
+  // localStorage 缓存仍是「还原前」的快照，不清就会在离线冷启时冒充「上次同步」。
+  // 必须放在下面「当前账本」早退之前：被重置的可能不是本 tab 正在看的账本，
+  // 那份键同样得清。
+  if (event.reason === 'generation-reset') {
+    clearTxnWindowCache(event.ledgerId)
+  }
   const current = getLedgerId()
   if (current === null || current !== event.ledgerId) {
     return
@@ -142,6 +151,13 @@ export const useSyncStore = defineStore('sync', () => {
     // pull 到真实变更 → 转调全局脏标记；只读观察，不改变同步库状态。
     engine.subscribeDataChange((event) => {
       dataEpoch.value += 1
+      // quarantine = 本地库世代重置，IndexedDB 已清空 / 重建。窗口缓存里存的是
+      // **重置前**的快照，若不一起作废，离线冷启会把还原前的旧账（服务端已不存在）
+      // 当成「上次同步的当月数据」回填，用户会误以为数据没丢、甚至重复记账。
+      // 必须在下面「当前账本」早退**之前**处理：重置的可能不是当前账本，那份键也得清。
+      if (event.reason === 'generation-reset') {
+        clearTxnWindowCache(event.ledgerId)
+      }
       if (getLedgerId() !== event.ledgerId) {
         return
       }

@@ -29,7 +29,9 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { identityApi } from '@/api/client'
-import type { IdentityCheckResult } from '@/api/types'
+import type { AccountView, IdentityCheckResult, PostingView, TransactionView } from '@/api/types'
+import { isSyntheticId, localToAccountView, syntheticId } from '@/core/sync/accountAdapter'
+import type { LocalAccount } from '@/core/sync/models'
 import { billCells, daySeries, monthTotals } from '@/core/bill'
 import { buildMonthGrid, type CalendarDay } from '@/core/calendar'
 import { buildLedgerHealthNotice } from '@/core/ledgerHealth'
@@ -41,6 +43,7 @@ import { useLedgerDataStore } from '@/stores/ledgerData'
 import { usePeriodStore } from '@/stores/period'
 import { usePrivacyStore } from '@/stores/privacy'
 import { useSessionStore } from '@/stores/session'
+import { useSyncStore } from '@/stores/sync'
 import MoneyText from '@/components/MoneyText.vue'
 import BillCalendar from '@/components/bill/BillCalendar.vue'
 import BillMetrics from '@/components/bill/BillMetrics.vue'
@@ -57,6 +60,7 @@ const data = useLedgerDataStore()
 const period = usePeriodStore()
 const privacy = usePrivacyStore()
 const session = useSessionStore()
+const syncStore = useSyncStore()
 
 /** 月份选择弹层 / 账本切换弹层。 */
 const monthOpen = ref(false)
@@ -86,7 +90,22 @@ onMounted(() => {
   void data.setWindowMonth(monthPrefix.value)
   void data.ensure()
   void loadHealth()
+  // P0-3 / C：待同步队列与本地账户名映射（离线记的账要立刻出现在账单里）
+  // `loadQueues()` 会建同步引擎（可能因无 IndexedDB / 隐私模式失败），
+  // 账单页只是「顺带取一下队列」，失败绝不能冒泡成未捕获拒绝。
+  void syncStore.loadQueues().catch(() => undefined)
+  void refreshCachedAccounts()
 })
+
+// 从记账页返回 / 同步成功后队列会变：重取明细与账户名。
+// （recordTxnOffline 内部刷过自己进程内的计数，跨页面返回时这里补一次。）
+watch(
+  () => syncStore.pendingCount,
+  () => {
+    void syncStore.loadQueues().catch(() => undefined)
+    void refreshCachedAccounts()
+  },
+)
 
 // 切账本时 `ledgerData` 的 `reset()` 会清空快照，本页要重新拉取并关掉当日 sheet。
 // 用 `watch` 而不是 `session.$subscribe`：订阅需要手动退订，watch 随组件销毁自动停。
@@ -107,8 +126,165 @@ watch(monthPrefix, (prefix) => {
   void data.setWindowMonth(prefix)
 })
 
-/** 当月交易（`ledgerData.txns` 是全量历史，不做周期过滤，故在此按前缀筛）。 */
-const monthTxns = computed(() => data.txns.filter((txn) => txn.date.startsWith(monthPrefix.value)))
+/** 当前快照是否来自本地窗口缓存（P0-3 / B）：离线回填时出提示条。 */
+const isStale = computed(() => data.stale)
+
+// ---------- P0-3 / C：pending 待同步交易合并展示 ----------
+
+/** 本地账户快照：只用于把 pending postings 的 account_uuid 换成可读名字。 */
+const cachedAccounts = ref<LocalAccount[]>([])
+
+/** 重取本地账户（缓存失败返回空数组，名字退化成 uuid 前 8 位）。 */
+async function refreshCachedAccounts(): Promise<void> {
+  cachedAccounts.value = await syncStore.getCachedAccounts()
+}
+
+/** `YYYY-MM-DD`：pending 的 date 只认这个形状，脏数据整行丢弃。 */
+const TXN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+/**
+ * 待同步交易 → 账单行所需的 `TransactionView`（P0-3 / C）。
+ *
+ * 数据源只有 pending 队列里的 `change.entity`（`Record<string, unknown>`），
+ * 因此**逐字段 typeof 校验**，任何一项不合法就丢整行 —— 绝不 `as` 强转。
+ * `id` 用 `syntheticId(uuid)`（恒负，与服务端自增 id 天然不撞），
+ * 这样「是否待同步」在渲染层只需一次 `isSyntheticId(view.id)` 判定。
+ */
+const pendingTxns = computed<TransactionView[]>(() => {
+  // `posting.account` **必须是规范全名**（`Expenses:Food`），不能是显示名（`餐饮`）：
+  // `core/bill.ts` 的当月合计靠根前缀 `Expenses:` / `Income:` 分类，丢了前缀两边
+  // 都不命中 → 待同步行会「进了列表却不进合计」，笔数 +1 而支出不变。
+  // 显示名是另一件事：`core/txnRow.ts` 会拿 `account_id` 去 `accounts` 里查
+  // `accountLabel()`（见 pendingAccountViews）。
+  const nameOf = new Map<string, string>()
+  for (const account of cachedAccounts.value) {
+    const canonical = account.name ?? ''
+    if (account.uuid !== '' && canonical !== '') {
+      nameOf.set(account.uuid, canonical)
+    }
+  }
+  const out: TransactionView[] = []
+  for (const entry of syncStore.pendingItems) {
+    // dead 是已永久失败的死信，混进账单会让人以为记账成功了。
+    if (entry.state !== 'pending') {
+      continue
+    }
+    // 类型判定读 `change.entity_type`，**不要**读 `entry.entity_type`：
+    // 后者是 P1 才补的可选观测副本（`PendingObservability`），P1 之前落库的
+    // 待推行没有该字段。用可选字段做门禁会把老队列整批判为非交易而静默丢弃，
+    // 用户离线记的账在账单页凭空消失。`change.entity_type` 是必填真相源。
+    if (entry.change.entity_type !== 'transaction') {
+      continue
+    }
+    // 只渲染**本地新建**。delete / update 今天不会产生（唯一入队点是 RecordSheet
+    // 的记账），但 `PendingChange.op` 是可选字段、引擎按 `op ?? 'create'` 推送 ——
+    // P1 一旦打开离线改账 / 删账，不拦这两种 op 会把「删除」渲染成一条待同步的
+    // 新增行、把「修改」静默藏起来。现在拦掉，将来不用再想起来。
+    const op = entry.change.op
+    if (op !== undefined && op !== 'create') {
+      continue
+    }
+    const entity = entry.change.entity
+    const rawUuid = entity['uuid']
+    const uuid = typeof rawUuid === 'string' && rawUuid !== '' ? rawUuid : entry.change.key
+    if (uuid === '') {
+      continue
+    }
+    const date = entity['date']
+    if (typeof date !== 'string' || !TXN_DATE_RE.test(date)) {
+      continue
+    }
+    const rawPostings = entity['postings']
+    if (!Array.isArray(rawPostings) || rawPostings.length === 0) {
+      continue
+    }
+    const postings: PostingView[] = []
+    let valid = true
+    for (const item of rawPostings) {
+      if (typeof item !== 'object' || item === null) {
+        valid = false
+        break
+      }
+      const record = item as Record<string, unknown>
+      const accountUuid = record['account_uuid']
+      const commodity = record['commodity']
+      const amount = record['amount']
+      if (
+        typeof accountUuid !== 'string' || accountUuid === '' ||
+        typeof commodity !== 'string' || commodity === '' ||
+        typeof amount !== 'string' || amount === ''
+      ) {
+        valid = false
+        break
+      }
+      postings.push({
+        account_id: syntheticId(accountUuid),
+        account: nameOf.get(accountUuid) ?? accountUuid.slice(0, 8),
+        commodity,
+        amount,
+      })
+    }
+    if (!valid) {
+      continue
+    }
+    const tags: string[] = []
+    const rawTags = entity['tags']
+    if (Array.isArray(rawTags)) {
+      for (const tag of rawTags) {
+        if (typeof tag === 'string') {
+          tags.push(tag)
+        }
+      }
+    }
+    out.push({
+      id: syntheticId(uuid),
+      uuid,
+      date,
+      flag: entity['flag'] === '!' ? '!' : '*',
+      description: typeof entity['description'] === 'string' ? entity['description'] : '',
+      created_by_name: '',
+      tags,
+      postings,
+    })
+  }
+  return out
+})
+
+/**
+ * 本地账户 → `AccountView`（`id = syntheticId(uuid)`，与 `pendingTxns` 里
+ * `postings[].account_id` 同源）。
+ *
+ * 为什么要并进渲染用的账户表：`displayEntryOf` / `transactionKind`（core/record.ts）
+ * 都是靠 `account_id` 到 `accounts` 里查 `type`。pending 行的 id 是合成负数，
+ * `data.accounts` 里只有真实正整数 id，查不到就会退化成「取首条分录原值」——
+ * 于是离线记的 32 元支出会显示成 +32.00（分类侧正号）而不是 -32.00。
+ */
+const pendingAccountViews = computed<AccountView[]>(() =>
+  cachedAccounts.value.map((account) => localToAccountView(account)),
+)
+
+/**
+ * 当月交易 = 已同步快照 ∪ 待同步队列，**按 uuid 去重**。
+ *
+ * 顺序语义：**服务端优先**。先写 pending、再写 server，`Map.set` 让后者覆盖前者 ——
+ * 「已推送成功但列表还没刷新」时同一 uuid 会同时出现在两边，此时以服务端版本为准，
+ * 避免出现两条。反过来（pending 覆盖 server）会让刚同步成功的行突然变回「待同步」。
+ */
+const monthTxns = computed(() => {
+  const prefix = monthPrefix.value
+  const merged = new Map<string, TransactionView>()
+  for (const txn of pendingTxns.value) {
+    if (txn.date.startsWith(prefix)) {
+      merged.set(txn.uuid, txn)
+    }
+  }
+  for (const txn of data.txns) {
+    if (txn.date.startsWith(prefix)) {
+      merged.set(txn.uuid, txn)
+    }
+  }
+  return Array.from(merged.values())
+})
 
 const totals = computed(() => monthTotals(monthTxns.value, commodity.value))
 const series = computed(() => daySeries(monthTxns.value, year.value, month.value, commodity.value))
@@ -177,7 +353,20 @@ const groups = computed<DayGroup[]>(() => {
       }
       out.push(group)
     }
-    group.rows.push(buildTxnRow(txn, data.accounts, 'bill'))
+    // pending 行的 account_id 是合成负数：只有把本地账户按同一套 id 映射并进来，
+    // `displayEntryOf` / `transactionKind` 才能查到该账户的 type（否则金额符号错、
+    // 类型判定退化）。顺序：服务端账户在前、本地在后（真实 id 与合成负 id 不重叠）。
+    const rowAccounts =
+      pendingAccountViews.value.length === 0
+        ? data.accounts
+        : [...data.accounts, ...pendingAccountViews.value]
+    const view = buildTxnRow(txn, rowAccounts, 'bill')
+    // P0-3 / C：合成负 id = 本机待同步行。unshift 让它恒定排在徽章最前，
+    // 不被「转账」「已冲正」等既有徽章挤到看不见的位置（badges 不截断，仍稳妥）。
+    if (isSyntheticId(view.id)) {
+      view.badges.unshift({ label: t('bills.badgePending'), tone: 'neutral' })
+    }
+    group.rows.push(view)
   }
   return out
 })
@@ -232,8 +421,18 @@ const trendSeries = computed<LineSeriesInput[]>(() => [
  * 当月窗口是否还在聚合（批 I 两段加载守卫）：
  * `fullReady`（全量快照就绪）或该月窗口已并入快照之前都算「聚合中」。
  * 必须先于 empty 判定，否则补齐期间会把「当月无记录」误报给用户。
+ *
+ * 离线例外（P0-3 / B）：离线时**不可能**再把该月窗口拉回来（`fetchMonthWindow`
+ * 静默失败），等下去就是永久骨架屏 + 无重试入口。此时不再判「聚合中」，
+ * 直接落 empty / ready —— 页面上方本来就有离线横幅，用户看到的是
+ * 「本月无记录 + 离线提示」，比无限转圈诚实。
  */
-const monthPending = computed(() => !data.fullReady && !data.hasMonthWindow(monthPrefix.value))
+const monthPending = computed(() => {
+  if (session.isOffline) {
+    return false
+  }
+  return !data.fullReady && !data.hasMonthWindow(monthPrefix.value)
+})
 
 /** 整页四态（v3.2，逐字照用）；monthPending 时先判 loading（防误判「当月无记录」）。 */
 const pageState = computed<'loading' | 'error' | 'empty' | 'ready'>(() => {
@@ -318,6 +517,12 @@ const cardDesc = computed(() => {
     return t('common.networkRetry')
   }
   if (pageState.value === 'empty') {
+    // 离线 + 该月窗口从未拉到：此刻说「当前月份没有记录」是在断言一个**我们并不
+    // 知道**的事实（离线时不可能再把该月窗口拉回来）。只有「该月窗口确实在本地
+    // 快照里」或在线时，empty 才是可信的空态。
+    if (session.isOffline && !data.hasMonthWindow(monthPrefix.value)) {
+      return t('bills.emptyOfflineMonth')
+    }
     return t('common.emptyCurrentMonth')
   }
   return ''
@@ -402,6 +607,11 @@ function setCommodity(value: string): void {
  * id 取自 `TxnRowView.id`（`core/txnRow.ts` 已透出），**不要**在页面里另存一份 id。
  */
 function openDetail(id: number): void {
+  // 待同步行只有本地合成的负 id，服务端没有这条交易，点开必然 404。
+  // 同步成功并刷新列表后 id 会变成服务端真实 id，届时自然可点。
+  if (isSyntheticId(id)) {
+    return
+  }
   void router.push({ name: 'transaction-detail', query: { id: String(id) } })
 }
 
@@ -488,6 +698,11 @@ function goStats(): void {
     <p v-if="staleError !== ''" class="bills__stale" role="status">
       <span class="bills__stale-text">{{ t('common.staleNotice') }}</span>
       <button type="button" class="bills__stale-btn" @click="reload">{{ t('common.retry') }}</button>
+    </p>
+
+    <!-- P0-3 / B：当前快照来自本地窗口缓存（离线回填），数据可能过期 -->
+    <p v-if="isStale" class="bills__stale js-offline-cache" role="status">
+      <span class="bills__stale-text">{{ t('bills.offlineCache') }}</span>
     </p>
 
     <!-- ③–⑥ 内容区四态（标题/说明用 StateCard 默认，避免 error 态被写成「账单」）。

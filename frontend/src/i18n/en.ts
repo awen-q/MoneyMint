@@ -1374,6 +1374,9 @@ export const en: Record<MessageKey, string> = {
   'bills.healthUnbalanced': 'Ledger balance check failed: {detail}',
   'bills.healthUnbalancedDiffs': 'difference by currency {diffs}',
   'bills.healthMissingDiffs': 'difference details unavailable',
+  'bills.offlineCache': 'Offline: showing the last synced month',
+  'bills.emptyOfflineMonth': 'Offline: this month is not cached yet',
+  'bills.badgePending': 'Pending sync',
 
   // ---- Search ----
   'search.backToBills': '‹ Back to bills',

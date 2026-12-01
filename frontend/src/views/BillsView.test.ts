@@ -24,11 +24,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { daySeries, monthTotals } from '@/core/bill'
 import { formatMoney } from '@/core/Money'
 import { PRIVACY_MASK } from '@/core/privacy'
-import type { AccountView, TransactionView } from '@/api/types'
+import type { AccountView, TransactionView, UserInfo } from '@/api/types'
+import type { LocalAccount, PendingEntry } from '@/core/sync/models'
 import { useLedgerDataStore } from '@/stores/ledgerData'
 import { usePeriodStore } from '@/stores/period'
 import { usePrivacyStore } from '@/stores/privacy'
 import { useSessionStore } from '@/stores/session'
+import { useSyncStore } from '@/stores/sync'
 
 import MonthPicker from '@/components/shell/MonthPicker.vue'
 
@@ -57,6 +59,9 @@ vi.mock('@/api/client', () => ({
   authApi: { me: h.me, login: h.login, logout: h.logout, changePassword: h.changePassword },
   ledgerApi: { list: h.ledgerList },
   identityApi: { check: h.identityCheck },
+  // P0-3 / C：BillsView.onMounted 会 loadQueues() → 建同步引擎，构造期就取 syncApi。
+  // 这里给同步桩，避免「mock 少了导出」变成未捕获拒绝（队列固定为空）。
+  syncApi: { pull: vi.fn().mockResolvedValue({ changes: [] }), push: vi.fn().mockResolvedValue({}) },
   setLedgerIdProvider: h.setLedgerIdProvider,
 }))
 
@@ -817,6 +822,255 @@ describe('BillsView：账本健康图标', () => {
     await settle()
 
     expect(h.identityCheck).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+})
+
+/**
+ * P0-3 / C：待同步交易合并进账单（离线记的账要立刻可见）。
+ *
+ * 队列数据不经过 IndexedDB（jsdom 无实现），直接把 `pendingItems` 压进 store；
+ * `loadQueues` / `getCachedAccounts` 打桩，避免 onMounted 把压制值覆盖掉。
+ */
+describe('BillsView：待同步交易合并（P0-3 / C）', () => {
+  /** 造一条 pending 队列条目（entity 形状与记账页落库时一致）。 */
+  function pendingEntry(
+    uuid: string,
+    date: string,
+    amount: string,
+    state: 'pending' | 'dead' = 'pending',
+  ): PendingEntry {
+    return {
+      id: 1,
+      ledger_id: 7,
+      state,
+      attempts: 0,
+      next_retry_at: 0,
+      change: {
+        entity_type: 'transaction',
+        op: 'create',
+        key: uuid,
+        entity: {
+          uuid,
+          date,
+          flag: '*',
+          description: '离线买的咖啡',
+          postings: [
+            { account_uuid: 'uuid-1', commodity: 'CNY', amount },
+            { account_uuid: 'uuid-2', commodity: 'CNY', amount: `-${amount}` },
+          ],
+          tags: ['餐饮'],
+        },
+      },
+    }
+  }
+
+  /** 挂载并注入 pending 队列 + 本地账户名映射。 */
+  async function mountWithPending(
+    txns: TransactionView[],
+    items: PendingEntry[],
+    accounts: LocalAccount[] = [],
+  ): Promise<ReturnType<typeof mount>> {
+    const sync = useSyncStore()
+    vi.spyOn(sync, 'loadQueues').mockResolvedValue(undefined)
+    vi.spyOn(sync, 'getCachedAccounts').mockResolvedValue(accounts)
+    sync.pendingItems = items
+    sync.pendingCount = items.length
+    const wrapper = mountWith(txns)
+    await settle()
+    return wrapper
+  }
+
+  it('pending 交易并入当月列表，带「待同步」徽章，账户名取本地缓存', async () => {
+    const wrapper = await mountWithPending(
+      TXNS,
+      [pendingEntry('loc-abc123', '2026-11-18', '32.00')],
+      [
+        { uuid: 'uuid-1', name: 'Assets:Bank', display_name: '储蓄银行' } as LocalAccount,
+        { uuid: 'uuid-2', name: 'Expenses:Food', display_name: '餐饮' } as LocalAccount,
+      ],
+    )
+
+    const rows = wrapper.findAll('.bills__row')
+    expect(rows).toHaveLength(TXNS.length + 1)
+    // 按内容找行，不用下标算：列表按日期倒序，11-18 的 pending 排在最前，
+    // 用 `rows[rows.length - 3]` 这类算术会在数据一改就静默指错行。
+    const pendingRows = rows.filter((row) => row.text().includes('离线买的咖啡'))
+    expect(pendingRows).toHaveLength(1)
+    const pendingRow = pendingRows[0]
+    expect(pendingRow.text()).toContain('待同步')
+    const badges = pendingRow.findAll('.txn-row__badge')
+    // unshift 让「待同步」恒排第一，不被其他徽章挤掉。
+    expect(badges[0]?.text()).toBe('待同步')
+    wrapper.unmount()
+  })
+
+  it('同 uuid 同时出现在 pending 与服务端 → 只出一行，且以服务端为准（不带「待同步」）', async () => {
+    // 已同步成功但本地队列没清干净：uuid 与 TXNS[0] 相同。
+    const wrapper = await mountWithPending(TXNS, [
+      pendingEntry(TXNS[0].uuid, TXNS[0].date, '999.00'),
+    ])
+
+    expect(wrapper.findAll('.bills__row')).toHaveLength(TXNS.length)
+    expect(wrapper.text()).not.toContain('待同步')
+    // 金额取服务端版本（100.00 而不是队列里的 999.00）。
+    expect(wrapper.text()).toContain('100.00')
+    expect(wrapper.text()).not.toContain('999.00')
+    wrapper.unmount()
+  })
+
+  it('死信（dead）不进列表：否则用户会以为记账成功了', async () => {
+    const wrapper = await mountWithPending(TXNS, [
+      pendingEntry('loc-dead', '2026-11-19', '12.00', 'dead'),
+    ])
+
+    expect(wrapper.findAll('.bills__row')).toHaveLength(TXNS.length)
+    expect(wrapper.text()).not.toContain('待同步')
+    wrapper.unmount()
+  })
+
+  it('点待同步行不跳详情（服务端无此交易，跳过去必然 404）', async () => {
+    const wrapper = await mountWithPending(TXNS, [
+      pendingEntry('loc-abc123', '2026-11-18', '32.00'),
+    ])
+    const rows = wrapper.findAll('.bills__row')
+
+    // 同上：按内容定位，不靠下标算术。
+    const pendingRows = rows.filter((row) => row.text().includes('离线买的咖啡'))
+    expect(pendingRows).toHaveLength(1)
+    await pendingRows[0].find('.txn-row').trigger('click')
+    expect(h.push).not.toHaveBeenCalled()
+
+    // 对照：普通行照旧跳转（回归护栏，避免「顺手把 openDetail 全禁了」）。
+    const serverRows = rows.filter((row) => row.text().includes('工资与午饭'))
+    expect(serverRows).toHaveLength(1)
+    await serverRows[0].find('.txn-row').trigger('click')
+    expect(h.push).toHaveBeenCalledTimes(1)
+    expect(h.push.mock.calls[0][0]).toMatchObject({
+      name: 'transaction-detail',
+      query: { id: String(TXNS[0].id) },
+    })
+    wrapper.unmount()
+  })
+})
+
+/**
+ * P0-3 / B 修复 5：离线时不能把「该月窗口未到」当成聚合中。
+ *
+ * 缓存回填后 `fullReady=false`、`windowMonths` 只登记了缓存那个月；用户离线切到
+ * 别的月时 `fetchMonthWindow` 静默失败，等下去就是**永久骨架屏 + 无重试入口**。
+ */
+/** 已登录用户（`isAuthenticated` 需要 status + user 同时就位）。 */
+function authedUser(): UserInfo {
+  return {
+    id: 2,
+    username: 'awen',
+    display_name: '阿文',
+    role: '',
+    is_admin: false,
+    must_change_password: false,
+  }
+}
+
+describe('BillsView：离线缓存态切月不再永久转圈（P0-3 / B）', () => {
+  /** 压成「缓存已回填，但全量快照还没到」的状态（stale + fullReady=false）。 */
+  function mountStaleSnapshot(): ReturnType<typeof mount> {
+    data.txns = TXNS
+    data.accounts = ACCOUNTS
+    data.loaded = true
+    data.loading = false
+    data.error = ''
+    data.fullReady = false
+    data.stale = true
+    vi.spyOn(data, 'ensure').mockResolvedValue(undefined)
+    return mount(BillsView, {
+      global: { plugins: [pinia], stubs: { TrendChart: TrendStub } },
+    })
+  }
+
+  it('离线：该月窗口未到也不显示聚合骨架（直接落数据/空态）', async () => {
+    // 窗口腿失败 → 该月永远进不了 windowMonths，正是「离线切到未缓存月份」的形态。
+    h.txnListPage.mockRejectedValue(new Error('offline'))
+    session.status = 'authenticated'
+    session.user = authedUser()
+    session.offline = true
+    const wrapper = mountStaleSnapshot()
+    await settle()
+
+    expect(wrapper.find('.bills__skel').exists()).toBe(false)
+    // 数据照常渲染（缓存的当月行还在），不再无限转圈。
+    expect(wrapper.findAll('.bills__row')).toHaveLength(TXNS.length)
+    wrapper.unmount()
+  })
+
+  it('对照：在线时同样的状态仍走骨架（离线例外不得写宽）', async () => {
+    h.txnListPage.mockRejectedValue(new Error('offline'))
+    session.status = 'authenticated'
+    session.user = authedUser()
+    session.offline = false
+    const wrapper = mountStaleSnapshot()
+    await settle()
+
+    expect(wrapper.find('.bills__skel').exists()).toBe(true)
+    wrapper.unmount()
+  })
+})
+
+/**
+ * P2-2：离线 + 该月从未拉到 → 不得断言「当前月份没有记录」。
+ *
+ * `monthPending` 的离线例外把「聚合中」压成 false，于是切到未缓存月份会走 empty；
+ * 但此刻说「本月没有记录」是在断言一个我们并不知道的事实。文案必须换成
+ * 「该月数据尚未缓存」。
+ */
+describe('BillsView：离线未缓存月份的空态文案（P2-2）', () => {
+  // beforeEach 里 `period.setBillsMonth(2026, 11)`：页面关注月固定为 2026-11。
+  const PREFIX = '2026-11'
+
+  /** 压成「已加载、当月无行、该月窗口未登记」的空态。 */
+  function mountEmpty(): ReturnType<typeof mount> {
+    data.txns = []
+    data.accounts = ACCOUNTS
+    data.loaded = true
+    data.loading = false
+    data.error = ''
+    data.fullReady = false
+    data.stale = false
+    vi.spyOn(data, 'ensure').mockResolvedValue(undefined)
+    return mount(BillsView, {
+      global: { plugins: [pinia], stubs: { TrendChart: TrendStub } },
+    })
+  }
+
+  it('离线 + 未缓存月份 → 出「尚未缓存」文案，且不出现「当前月份没有记录」', async () => {
+    // 窗口腿失败 → 该月永远进不了 windowMonths（离线切到未缓存月份的真实形态）。
+    h.txnListPage.mockRejectedValue(new Error('offline'))
+    session.status = 'authenticated'
+    session.user = authedUser()
+    session.offline = true
+
+    const wrapper = mountEmpty()
+    await settle()
+
+    expect(data.hasMonthWindow(PREFIX)).toBe(false)
+    expect(wrapper.text()).toContain('该月数据尚未缓存')
+    expect(wrapper.text()).not.toContain('当前月份没有记录')
+    wrapper.unmount()
+  })
+
+  it('对照：在线 + 该月确实为空 → 仍是原文案（判据不得写宽）', async () => {
+    // 窗口腿成功返回空 → 该月被登记为已拉窗口 → empty 是可信的。
+    h.txnListPage.mockResolvedValue({ transactions: [] })
+    session.status = 'authenticated'
+    session.user = authedUser()
+    session.offline = false
+
+    const wrapper = mountEmpty()
+    await settle()
+
+    expect(data.hasMonthWindow(PREFIX)).toBe(true)
+    expect(wrapper.text()).toContain('当前月份没有记录')
+    expect(wrapper.text()).not.toContain('该月数据尚未缓存')
     wrapper.unmount()
   })
 })

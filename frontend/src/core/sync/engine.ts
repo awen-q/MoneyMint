@@ -410,7 +410,19 @@ export class SyncEngine {
       await this.emit('ok')
       // 两轮 pull 聚合为**一次**变更事件：空变化（60s 心跳）不通知，
       // 避免每分钟全设备无谓重拉。世代重置优先于普通 pull 原因。
-      if (first.changed || first.generationReset || second.changed || second.generationReset) {
+      //
+      // `success > 0` 也必须通知：`applyPushOutcome` 会把本地水位推到 push 后的
+      // checkpoint，而服务端 push 返回的 checkpoint 已经越过自己这一笔 —— 第二轮
+      // pull 永远拉不到自己刚推的变更，于是两轮都 `changed=false`。这时若不补这一条，
+      // 账单页会先把「待同步」行移除（队列已清空），又拿不到服务端版本，那一行当场
+      // 从列表里蒸发，直到下一次 markDirty 才回来。
+      if (
+        first.changed ||
+        first.generationReset ||
+        second.changed ||
+        second.generationReset ||
+        success > 0
+      ) {
         const reason: DataChangeReason =
           first.generationReset || second.generationReset ? 'generation-reset' : 'pull-changes'
         this.emitDataChange(ledgerId, reason)

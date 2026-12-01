@@ -26,6 +26,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { t } from '@/i18n'
 import { registerServiceWorker, type PwaHandle } from '@/core/pwa'
 import { useSessionStore } from '@/stores/session'
+import { markDirty } from '@/stores/dataFreshness'
 import { useSyncStore } from '@/stores/sync'
 import { useRecordSheetStore } from '@/stores/recordSheet'
 import RecordSheet from './RecordSheet.vue'
@@ -57,15 +58,57 @@ onMounted(() => {
     updateReady.value = true
   })
   window.addEventListener('online', onOnline)
+  // C-1：正常使用中拔网线也要能识别（此前 offline 只在 bootstrap / revalidate 里置真）
+  window.addEventListener('offline', onOffline)
+  // iOS Safari 的 online/offline 事件不可靠（后台恢复后可能不触发）：
+  // 回前台时兜一次，handleOnline() 内部 `if (!offline) return` 天然幂等，
+  // 这里**不要**再判 session.isOffline（isOffline = isAuthenticated && offline，
+  // 未认证时会误判）。
+  document.addEventListener('visibilitychange', onVisible)
 })
 
 onUnmounted(() => {
   window.removeEventListener('online', onOnline)
+  window.removeEventListener('offline', onOffline)
+  document.removeEventListener('visibilitychange', onVisible)
 })
 
-/** 网络恢复：交由 store 清除离线标记并重校验（失败会重新标离线 / 401 则登出）。 */
-function onOnline(): void {
-  void session.handleOnline()
+/**
+ * 网络恢复：交由 store 清除离线标记并重校验（失败会重新标离线 / 401 则登出），
+ * 然后给账本数据打脏标记。
+ *
+ * 为什么必须打：`handleOnline()` 只重校验**会话**，不会重拉账本数据。不打脏的话
+ * 三个后果都会发生——(1)「离线中」横幅在网络已恢复后常驻（`stale` 只在 `runLoad`
+ * 成功时复位，而没人触发 `runLoad`）；(2) 离线冷启后切到统计页，`loaded=true` 但
+ * `fullReady=false` → `StatsView` 判 loading，而 `ensure()` 被 loaded 短路、重试按钮
+ * 只在 error 态出现 → **永久骨架屏且无 UI 出口**；(3) 窗口缓存一直不刷新。
+ *
+ * `checkAndReload` 的消费水位会去重，重复置脏不会重复发请求。
+ */
+async function onOnline(): Promise<void> {
+  await session.handleOnline()
+  markLedgerDataDirty()
+}
+
+/** 未登录（无账本）时不该打脏标记：那只会污染 NO_LEDGER 桶。 */
+function markLedgerDataDirty(): void {
+  const ledgerId = session.ledgerId
+  if (ledgerId === null) {
+    return
+  }
+  markDirty('pull-changes', ledgerId)
+}
+
+/** 浏览器报告断网：只标离线展示缓存，不登出（C-1）。 */
+function onOffline(): void {
+  session.markOffline()
+}
+
+/** 回前台自愈：iOS 上 online 事件可能不触发，visible 时补一次重校验 + 数据刷新。 */
+function onVisible(): void {
+  if (document.visibilityState === 'visible') {
+    void onOnline()
+  }
 }
 
 function applyUpdate(): void {

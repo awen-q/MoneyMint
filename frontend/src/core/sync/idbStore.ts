@@ -32,6 +32,8 @@ import {
   type RecordEntryInput,
   type SyncStore,
 } from './localStore'
+// 库世代重置要一并作废 localStorage 里的窗口缓存（P0-3 / B）。
+import { clearTxnWindowCache } from '@/core/txnWindowCache'
 
 const DB_NAME = 'fambean-sync'
 /** P1：1→2 纯加法升级，只新增 tag_events；既有 5 个 store 不删不重建。 */
@@ -617,6 +619,11 @@ export class IdbSyncStore implements SyncStore {
       metaStore.delete(this.metaKey(`tagOpSeq.${ledgerId}`))
       await Promise.resolve()
     })
+    // D5+（P0-3 / B）：库世代重置后，localStorage 里的「当月窗口缓存」是**重置前**
+    // 的快照。不清掉的话，离线冷启会把还原前的旧账（服务端已不存在）当成
+    // 「上次同步的当月数据」回填，用户会误以为数据没丢、甚至重复记账。
+    // 放在事务外：localStorage 不是 IDB 事务的一部分，失败也不该回滚库重置。
+    clearTxnWindowCache(ledgerId)
   }
 
   async getTagBatch(ledgerId: number, uuid: string): Promise<TagEventBatch | null> {

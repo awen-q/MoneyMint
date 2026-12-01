@@ -1263,6 +1263,9 @@ export const zhCN = {
   'bills.healthUnbalanced': '分录借贷恒等式检查未通过：{detail}',
   'bills.healthUnbalancedDiffs': '按币种差额 {diffs}',
   'bills.healthMissingDiffs': '差额明细缺失',
+  'bills.offlineCache': '离线中：显示上次同步的当月数据',
+  'bills.emptyOfflineMonth': '离线中：该月数据尚未缓存，联网后可查看',
+  'bills.badgePending': '待同步',
 
   // ---- 搜索账单（SearchView / SearchBar / SearchFilters）----
   'search.backToBills': '‹ 返回账单',

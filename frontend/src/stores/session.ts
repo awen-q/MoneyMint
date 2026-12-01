@@ -22,9 +22,13 @@ import {
   readSessionSnapshot,
   writeSessionSnapshot,
   clearSessionSnapshot,
+  removeKeysWithPrefix,
+  DRAFT_KEY_PREFIX,
   SESSION_SNAPSHOT_TTL_MS,
   type SessionSnapshot,
 } from '@/core/storage'
+// 无环：`core/txnWindowCache` 只依赖 `core/storage` 与 `api/types`，不反向依赖 stores。
+import { clearAllTxnWindowCaches } from '@/core/txnWindowCache'
 
 export type SessionStatus = 'unknown' | 'loading' | 'authenticated' | 'guest'
 
@@ -214,6 +218,13 @@ export const useSessionStore = defineStore('session', () => {
     offline.value = false
     writeLedgerId(null)
     clearSessionSnapshot()
+    // 登出即无痕：窗口缓存里是交易**明文**（日期 / 备注 / 金额 / 账户名），
+    // 不清掉的话，家庭共享设备上换人登录前任何人都能在 DevTools 里读到上一个
+    // 用户的账单。按前缀一次清全部账本，不依赖 `ledgers`（此处已被清空）。
+    clearAllTxnWindowCaches()
+    // 草稿里同样是金额 / 备注 / 账户明文（只是还没提交，同样可读），
+    // 登出即无痕必须一并清 —— 只清窗口缓存不清草稿等于「取一半」。
+    removeKeysWithPrefix(DRAFT_KEY_PREFIX)
   }
 
   /**
@@ -354,6 +365,22 @@ export const useSessionStore = defineStore('session', () => {
   }
 
   /**
+   * 浏览器报告断网（window `offline`）时调用：仅已认证态置 offline（C-1）。
+   *
+   * 不清 status、不动 ledgers、不写/清快照——离线只是「展示缓存」，不是登出。
+   * 未登录 / 加载中一律 noop，避免把登录页也打上离线横幅。
+   *
+   * 补这条之前，`offline` 只在 bootstrap 快照路径与 revalidate 失败时被置真：
+   * 用户正常使用中拔网线，`isOffline` 恒为 false，所有离线写入口 guard 全部失效。
+   */
+  function markOffline(): void {
+    if (status.value !== 'authenticated' || user.value === null) {
+      return
+    }
+    offline.value = true
+  }
+
+  /**
    * 网络恢复（window online）后调用：先乐观清离线标记，再重校验；
    * revalidate 失败会重新标 offline（401 则登出）。
    */
@@ -443,6 +470,7 @@ export const useSessionStore = defineStore('session', () => {
     bootstrap,
     refreshLedgers,
     revalidate,
+    markOffline,
     handleOnline,
     login,
     logout,

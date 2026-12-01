@@ -240,6 +240,8 @@ vi.mock('@/api/client', () => ({
     archive: vi.fn().mockResolvedValue({ blob: new Blob(['x']), balanced: true, diffs: [] }),
   },
   identityApi: { check: vi.fn().mockResolvedValue({ balanced: true, diffs: [] }) },
+  // P0-3 / C：BillsView.onMounted 会 loadQueues() → 建同步引擎，构造期就取 syncApi。
+  syncApi: { pull: vi.fn().mockResolvedValue({ changes: [] }), push: vi.fn().mockResolvedValue({}) },
   restoreApi: {
     preview: vi.fn().mockResolvedValue(null),
     execute: vi.fn().mockResolvedValue(null),

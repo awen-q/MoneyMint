@@ -20,6 +20,8 @@
  * - `reload()`：强制重拉（保存记账 / 改账 / 删除后调）；两段照跑；
  * - `reset()`：清空快照（切账本时由内部 watch 调用）；
  * - `fullReady`：`txns` 是否为全量快照（视图据此决定「聚合骨架 / 降级口径」）；
+ * - `stale`：当前快照是否来自**本地窗口缓存**（离线回填），可能过期；
+ *   网络成功一次即复位为 false（页面据此出「离线缓存」提示条）；
  * - `setWindowMonth(prefix)`：声明「正在看某月」——补齐中会拉该月窗口并入快照；
  * - `hasMonthWindow(prefix)`：该月窗口是否已在本地快照；
  * - 内部 `watch(session.ledgerId)`：切账本自动 `reset()` + `ensure()`。
@@ -41,6 +43,7 @@ import { defineStore } from 'pinia'
 import { accountApi, transactionApi } from '@/api/client'
 import { ApiError } from '@/api/errors'
 import type { AccountView, TransactionListPage, TransactionView } from '@/api/types'
+import { clearTxnWindowCache, readTxnWindowCache, writeTxnWindowCache } from '@/core/txnWindowCache'
 import { useSessionStore } from '@/stores/session'
 import {
   checkAndReload,
@@ -100,6 +103,12 @@ export const useLedgerDataStore = defineStore('ledgerData', () => {
   const loaded: Ref<boolean> = ref<boolean>(false)
   /** `txns` 是否已是全量快照：首段成功后 false，补齐成功 true，`reset()` 复位；**reload 不清除**。 */
   const fullReady: Ref<boolean> = ref<boolean>(false)
+  /**
+   * 当前快照是否来自本地窗口缓存（P0-3 / B）：「离线回填」标记，可能过期。
+   * 只由 `restoreFromCache()` 置真、两段任意一次成功置假；`reset()` 复位。
+   * 语义独立于 `error`：离线回填时 `loaded=true` 且 `error=''`，页面走 ready 态。
+   */
+  const stale: Ref<boolean> = ref<boolean>(false)
 
   // ---- 补齐段内部状态（静默：不弹 UI，不对外暴露） ----
   /** 补齐段在途标记。 */
@@ -117,6 +126,81 @@ export const useLedgerDataStore = defineStore('ledgerData', () => {
   let epoch = 0
   /** 窗口请求单飞表：同月并发共享同一 Promise；epoch 变化时整表清空防旧 token 混入。 */
   const windowInflight = new Map<string, Promise<TransactionListPage | null>>()
+
+  /**
+   * 把「关注月窗口」写本地缓存（断网冷启的兜底数据源）。
+   *
+   * 按当前 `txns` 里该月前缀筛，不做任何聚合；写入层自己会裁字段、限 400 条、
+   * 打 TTL 时间戳。缓存失败静默（不能让持久化影响在线主流程）。
+   *
+   * @param prefix 关注月前缀 `YYYY-MM`。
+   * @param authoritative 本次该月数据是否**确实拉到了**（窗口腿成功 或 全量快照就绪）。
+   *   只有为真时，「该月为空」才可信、才去清旧键。`runLoad` 里窗口腿失败会返回 null
+   *   但 `Promise.all` 整体仍可能成功，此时 `txns` 里也没有该月行 —— 若不加这个参数，
+   *   一次窗口腿失败就会把好缓存误删。
+   */
+  function persistWindow(prefix: string, authoritative: boolean): void {
+    const ledgerId = session.ledgerId
+    if (ledgerId === null || !MONTH_PREFIX_RE.test(prefix)) {
+      return
+    }
+    const rows: TransactionView[] = []
+    for (const txn of txns.value) {
+      if (txn.date.startsWith(prefix)) {
+        rows.push(txn)
+      }
+    }
+    // 空窗口**不落缓存**。它没有任何可兜底的信息，却会制造「假缓存命中」：
+    // 下次首段失败时 `restoreFromCache` 命中一份 0 行快照，页面从「加载失败」
+    // 变成「暂无数据 / 还没有账户」——把网络问题谎报成「你的账本是空的」，
+    // 比直接报错更让人误判。宁可让空月离线时老老实实出可重试的错误态。
+    if (rows.length === 0) {
+      // 但**确实拉到且为空**时必须清旧键：否则在线把当月交易删光后，离线冷启会
+      // 把已删除的行「复活」，用户以为删除没生效（甚至重复记账）。
+      if (authoritative) {
+        clearTxnWindowCache(ledgerId)
+      }
+      return
+    }
+    writeTxnWindowCache(ledgerId, prefix, rows)
+  }
+
+  /**
+   * 网络失败时用本地缓存回填快照（P0-3 / B）。
+   *
+   * 命中：整体替换 `txns`、把该月登记成唯一已拉窗口、`loaded=true`、`stale=true`、
+   * `error=''`，返回 true —— 页面据此正常渲染当月账单并出「离线缓存」提示条。
+   * 未命中：返回 false，调用方照旧写 `error`（此时才是真的「加载失败」）。
+   *
+   * **月份必须一致**才回填：缓存里是「上次成功加载的那个月」，若用户离线时切到了
+   * 另一个月，回填会把 A 月的数据塞进 B 月的页面（列表按页面前缀过滤后会空，
+   * 同时月窗口登记成 A 月，页面卡在聚合骨架且永远等不到数据）。这种情况按
+   * 「没有缓存」处理，让页面直接出可重试的加载失败，语义更诚实。
+   */
+  function restoreFromCache(prefix: string): boolean {
+    const ledgerId = session.ledgerId
+    if (ledgerId === null) {
+      return false
+    }
+    // **只有「首次加载」才允许用缓存回填**。
+    // `loaded` 为真说明内存里已有上一次成功拉到的快照，而缓存是它**之前**那一份，
+    // 更旧；此时若用缓存顶替，等于把刷新失败升级成数据回退（违反 SWR：失败必须
+    // 保留旧快照，只出内联提示）。reload() 刻意不清 loaded，正是为此。
+    if (loaded.value) {
+      return false
+    }
+    const cached = readTxnWindowCache(ledgerId)
+    if (cached === null || cached.month !== prefix) {
+      return false
+    }
+    txns.value = cached.txns
+    windowMonths.value = [cached.month]
+    windowMonth.value = cached.month
+    loaded.value = true
+    stale.value = true
+    error.value = ''
+    return true
+  }
 
   /** 该月窗口是否已在本地快照（全量态下任何月份都视为在）。 */
   function hasMonthWindow(prefix: string): boolean {
@@ -206,6 +290,8 @@ export const useLedgerDataStore = defineStore('ledgerData', () => {
     if (session.ledgerId === null) {
       return
     }
+    // 补齐段也可能跨月：入口捕获一次，别在中途重读 `windowMonth`。
+    const prefix = windowMonth.value
     fullLoading.value = true
     try {
       const res = await transactionApi.list()
@@ -214,9 +300,17 @@ export const useLedgerDataStore = defineStore('ledgerData', () => {
       }
       // 防御性解析：响应缺 transactions（如旧 mock 复位后的 undefined）时按空处理，
       // 绝不让补齐段以 unhandled rejection 收场。
-      const rows = Array.isArray(res?.transactions) ? res.transactions : []
+      //
+      // 但「按空处理」只用于渲染兜底，**不能**当成「该月确实为空」：只有响应形状
+      // 合法时那才可信。畸形响应（网关返回 `{}`、旧 mock 复位）配上恒传 true，
+      // 会把一份好的离线兜底缓存误清掉。故权威性绑在 shapeOk 上。
+      const shapeOk = Array.isArray(res?.transactions)
+      const rows = shapeOk ? res.transactions : []
       txns.value = rows
       fullReady.value = true
+      // 全量数据更全：覆盖写当月窗口缓存，并清掉「离线缓存」标记。
+      stale.value = false
+      persistWindow(prefix, shapeOk)
     } catch (err) {
       if (token === epoch) {
         // 静默：不写 error、不弹 UI；下次 reload / 置脏会重新调度补齐段。
@@ -261,6 +355,12 @@ export const useLedgerDataStore = defineStore('ledgerData', () => {
       }
       return
     }
+    // 本次请求负责的月份：入口捕获一次，全程只用它。
+    // `windowMonth` 是「用户此刻在看哪个月」，请求在途时它会变（`setWindowMonth`
+    // 改的是它、**不改 epoch**），若在中途重读，A 月的响应会被 `applyMonthWindow`
+    // 登记成 B 月，并把 A 月的行写进 B 月的缓存键 —— 污染是持久的（离线冷启会把
+    // A 月数据当 B 月展示）。
+    const prefix = windowMonth.value
     loading.value = true
     error.value = ''
     try {
@@ -275,20 +375,34 @@ export const useLedgerDataStore = defineStore('ledgerData', () => {
         // 首段只拉「关注月」窗口（批 I 两段加载）：**不传 limit**——`limit` 缺省 =
         // 条件命中全量是冻结契约，窗口段靠 from/to（含端点闭区间）限定范围。
         // 窗口响应只在此缓冲，**整体成功后**才按月前缀落地（见 applyMonthWindow）。
-        fetchMonthWindow(windowMonth.value, token),
+        fetchMonthWindow(prefix, token),
       ])
       if (token !== epoch) {
         return
       }
       accounts.value = Array.isArray(accountRes?.accounts) ? accountRes.accounts : []
-      applyMonthWindow(windowMonth.value, windowPage)
+      applyMonthWindow(prefix, windowPage)
       loaded.value = true
+      stale.value = false
+      // 窗口腿失败时 `windowPage === null`：本次「该月为空」不可信（很可能只是
+      // 这一腿失败了），只写不清 —— 别把上一次的好缓存误删。
+      persistWindow(prefix, windowPage !== null)
       // 首段成功才调度补齐段；首段失败（含窗口腿失败导致整体失败）不调度。
       scheduleFullLoad(token)
     } catch (err) {
       if (token !== epoch) {
         return
       }
+      // P0-3 / B：网络失败先试本地窗口缓存（离线冷启的唯一数据源）。
+      // 命中则不写 error —— loaded=true + stale=true 让页面走 ready 态 + 提示条。
+      if (restoreFromCache(prefix)) {
+        return
+      }
+      // 走到这里说明「有内存快照 + 本次刷新失败」（`restoreFromCache` 对
+      // `loaded===true` 直接返回 false）。快照是不是来自缓存已无关紧要，页面的真相
+      // 由 `common.staleNotice` 内联条承担；继续挂着 stale 会同时渲染两条横幅，
+      // 而且「离线中：显示上次同步的当月数据」在其实在线的情况下是假话。
+      stale.value = false
       // 不 throw：组件只看 error，避免 unhandled rejection 打断渲染。
       error.value = messageOf(err)
     } finally {
@@ -392,6 +506,7 @@ export const useLedgerDataStore = defineStore('ledgerData', () => {
     loaded.value = false
     loading.value = false
     fullReady.value = false
+    stale.value = false
     fullLoading.value = false
     fullError.value = ''
     windowMonths.value = []
@@ -436,6 +551,7 @@ export const useLedgerDataStore = defineStore('ledgerData', () => {
     error,
     loaded,
     fullReady,
+    stale,
     ensure,
     reload,
     reset,
