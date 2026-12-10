@@ -226,6 +226,9 @@ const closedNote = computed(() => {
 
 <style scoped>
 .assets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fb-space-2);
   padding-bottom: 20px;
 }
 
@@ -243,7 +246,6 @@ const closedNote = computed(() => {
 }
 
 .assets__card {
-  margin: 14px 0 0;
   padding: 14px;
   border: 1px solid var(--fb-line);
   border-radius: var(--fb-radius-card);
