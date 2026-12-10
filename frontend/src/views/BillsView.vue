@@ -50,6 +50,7 @@ import BillMetrics from '@/components/bill/BillMetrics.vue'
 import DayTransactionsSheet from '@/components/bill/DayTransactionsSheet.vue'
 import TxnRow from '@/components/TxnRow.vue'
 import TrendChart from '@/components/charts/TrendChart.vue'
+import NlQueryCard from '@/components/nlq/NlQueryCard.vue'
 import LedgerSwitcher from '@/components/shell/LedgerSwitcher.vue'
 import MonthPicker from '@/components/shell/MonthPicker.vue'
 import StateCard from '@/components/shell/StateCard.vue'
@@ -745,6 +746,11 @@ function goStats(): void {
       <!-- ④ 指标带 -->
       <BillMetrics :totals="totals" :commodity="commodity" />
 
+      <!-- 「问一问」触发卡（ready 态位置）：指标带之后、折线卡之前（规格 E）。
+           非 ready 态（空账本 / 加载 / 错误）由 StateCard 外的同组件兜住
+           —— 回访型触发不依赖账本数据，不能因为空态就看不见。 -->
+      <NlQueryCard />
+
       <!-- ⑤ 折线卡（B-08）：标题与口径文案照设计稿 `.card-title` / `.card-note`；
            PC 高度 240（设计 `.chart-h`，移动 220） -->
       <section class="bills__card bills__card--chart">
@@ -784,6 +790,12 @@ function goStats(): void {
         </div>
       </section>
     </StateCard>
+
+    <!-- 「问一问」触发卡（非 ready 态兜底）：StateCard 只在 ready 态渲染默认插槽，
+         而回访型触发不依赖账本数据。ready 态由插槽内实例渲染（指标带之后，
+         规格位置）；空 / 加载 / 错误态由这里渲染。两实例互斥（v-if），
+         不会同时出两张卡；触发引擎状态在 Pinia 里单例，重复评估幂等。 -->
+    <NlQueryCard v-if="pageState !== 'ready'" />
 
     <!-- 弹层 -->
     <MonthPicker

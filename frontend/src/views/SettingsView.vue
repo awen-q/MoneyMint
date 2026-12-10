@@ -425,3 +425,117 @@ onMounted(() => {
 .set__lang-row:focus-visible { outline: 2px solid var(--fb-blue); outline-offset: 2px; }
 .set__lang-check { flex: none; color: var(--fb-blue); font-size: 14px; font-weight: 700; }
 </style>
+import { NL_TIERS, type NlTier } from '@/core/nlq'
+import { useNlqStore } from '@/stores/nlq'
+// 「问一问」四档设置（nlq P0）：本地偏好（localStorage 按 member_id），
+// 不改任何既有设置项；off 即全关（只留主动入口、不累计划掉计数）。
+// 注意：既有设置页隔离单测不安装 Pinia（session 等依赖全 mock），此环境下
+// store 不可用 —— 捕获后分组整体隐藏（nlqAvailable === false），既有用例
+// 不受影响；生产入口恒有 Pinia。
+const nlq: ReturnType<typeof useNlqStore> | null = (() => {
+  try {
+    return useNlqStore()
+  } catch {
+    return null
+  }
+})()
+
+const nlqAvailable = computed<boolean>(() => nlq !== null)
+
+/** 当前档位（store 不可用时恒 quiet，仅影响只读展示）。 */
+const nlqTier = computed<NlTier>(() => nlq?.tier ?? 'quiet')
+
+// ---------- 「问一问」四档（nlq P0，文案定稿） ----------
+
+interface NlTierOption {
+  value: NlTier
+  label: string
+  desc: string
+}
+
+/** 四档单选（NL_TIERS 顺序即展示序：quiet 默认在前）。 */
+const NLQ_TIER_OPTIONS: NlTierOption[] = [
+  {
+    value: 'quiet',
+    label: '少打扰',
+    desc: '默认。按默认规则提醒：月底节律、久未回访、大额异常时才问。',
+  },
+  {
+    value: 'normal',
+    label: '常提醒',
+    desc: '提醒更勤：冷却与回访间隔减半，节律窗口内每天可提醒。',
+  },
+  {
+    value: 'always',
+    label: '每次都可能问',
+    desc: '取消每日提醒上限，但划掉后的冷却仍然生效。',
+  },
+  {
+    value: 'off',
+    label: '不用提醒',
+    desc: '全部关闭，只保留统计页的主动入口，也不再累计划掉次数。',
+  },
+]
+
+function pickNlTier(value: NlTier): void {
+  if (nlq === null) {
+    return
+  }
+  nlq.setNlTier(value)
+}
+
+/** 静默期提示（累计 5 次划掉的 14 天完全静默窗口内展示；off 档不展示）。 */
+const nlqSilenceHint = computed<string | null>(() => {
+  if (nlq === null || nlq.tier === 'off') {
+    return null
+  }
+  const info = nlq.cooldownInfo
+  if (info === null || !info.showOffHint || info.silentUntil === null) {
+    return null
+  }
+  return `因连续划掉，问一问已静默至 ${info.silentUntil}；可在此调低提醒档位。`
+})
+
+  // 「问一问」：刷新时间锚点以展示静默期状态（偏好装载由 store 自管）。
+  if (nlq !== null) {
+    nlq.refreshNow(new Date())
+  }
+    <!-- 「问一问」四档分组（nlq P0）：四档单选 + 每档一句说明 + 静默期提示；
+         不改既有设置项。偏好按 member_id 存 localStorage。
+         Pinia 不可用（既有隔离单测环境）时整组隐藏。 -->
+    <div v-if="nlqAvailable" class="fb-card set__card set__nlq" data-testid="nlq-settings">
+      <div>
+        <strong>问一问</strong>
+        <p class="fb-muted" data-testid="nlq-settings-hint">
+          {{ nlqSilenceHint ?? '在账单页主动问你要不要看账单，按档位提醒；随时可调。' }}
+        </p>
+      </div>
+      <div class="set__nlq-options" role="radiogroup" aria-label="问一问提醒档位">
+        <button
+          v-for="option in NLQ_TIER_OPTIONS"
+          :key="option.value"
+          type="button"
+          role="radio"
+          class="set__nlq-option"
+          :class="{ 'set__nlq-option--on': nlqTier === option.value }"
+          :aria-checked="nlqTier === option.value"
+          :data-testid="`nlq-tier-${option.value}`"
+          @click="pickNlTier(option.value)"
+        >
+          <span class="set__nlq-name">
+            {{ option.label }}
+            <em v-if="option.value === 'quiet'" class="set__nlq-default">默认</em>
+          </span>
+          <span class="set__nlq-desc">{{ option.desc }}</span>
+        </button>
+      </div>
+    </div>
+
+/* 「问一问」四档单选（nlq P0）：整行可点，选中态描边高亮（与语言行同款风格）。 */
+.set__nlq-options { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 0; }
+.set__nlq-option { display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; border: 1px solid var(--fb-line); border-radius: var(--fb-radius-input); background: var(--fb-card); color: var(--fb-ink); font-family: inherit; text-align: left; cursor: pointer; }
+.set__nlq-option--on { border-color: var(--fb-blue); background: var(--fb-blue-soft); }
+.set__nlq-option:focus-visible { outline: 2px solid var(--fb-blue); outline-offset: 2px; }
+.set__nlq-name { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.set__nlq-default { font-style: normal; padding: 1px 8px; border-radius: var(--fb-radius-pill); background: var(--fb-soft); color: var(--fb-sub); font-size: 10px; font-weight: 500; }
+.set__nlq-desc { font-size: 11px; color: var(--fb-sub); line-height: 1.6; }

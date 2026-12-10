@@ -5,14 +5,22 @@
  * 业务页套 L-01 单布局（PC 侧栏 / 移动底栏）；登录、待邀请、改密三张
  * 独立全屏页不套布局，与 v2 原型一致。版本标识来自构建期注入。
  */
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 
 import AppLayout from '@/components/AppLayout.vue'
+import { useNlqStore } from '@/stores/nlq'
 
 const route = useRoute()
 const version = __APP_VERSION__
 const standalone = computed(() => route.meta.standalone === true)
+
+// 「问一问」会话初始化（nlq P0）：装载偏好、记录打开日、评估回访型触发。
+// 节律型需要账本数据，由账单页 NlQueryCard 数据就绪后补评；行为型由
+// ledgerData 的 local-write 挂钩驱动。失败静默（存储不可用不影响主流程）。
+onMounted(() => {
+  useNlqStore().initSession(new Date())
+})
 </script>
 
 <template>

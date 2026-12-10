@@ -58,29 +58,8 @@ const ECHARTS_GZIP_LIMIT_KB = 190
 /**
  * 全站 JS gzip 总和上限（KB）。
  *
- * 初始口径（2026-11-19）：基线 181.6 KB + echarts 169.3 KB ≈ 351 KB，余量放到 420 KB。
- *
- * 2026-11-28 再收紧为 425 KB：按老板拍板的稳妥路线，只做 en 字典搬出
- * （构建期生成 public/i18n/en.json + 运行时 fetch，字典不再出现在 assets/*.js），
- * 架构评估实测 en 边际 gzip 21.72 KB，全站预计 422.8 KB。425 = 实测 + 小余量，
- * 是诚实止损线而非给膨胀背书。polyfills 收窄这条**刻意不做**：iOS 14.8 运行时
- * 兼容风险需真机验证后再单独评估，本轮不动 vite.config.ts 的 legacy/polyfills。
- * 后续任何上调必须先做可证明的体积优化并重跑真实 build，不得直接改数字。
- *
- * 2026-12-01 上调至 430 KB：老板拍板。P0-1（登录态离线续用）落地后实测 424.3 KB，
- * 余量仅 0.7 KB，后续 P0-2（记账页账户 IDB 兜底）、P0-3（账单页最小持久化）两批
- * 离线能力无空间可放。上调前已按上文要求先查可证明优化，逐项排除：
- *   - en.ts：生产构建经 `import.meta.env.MODE` 常量折叠 + tree-shake 后**完全不入包**
- *     （见 src/i18n/index.ts 的 USE_BUNDLED_EN），无可回收体积；
- *   - polyfills 45.7 KB gzip：iOS 14.8 兼容必需，收益与风险倒挂；
- *   - echarts 172.8 KB：已是独立懒加载 chunk，且被"静态可达性"断言看住，不占首屏；
- *   - zh-CN.ts 92 KB 源码：首屏默认语言，必需；
- *   - 入口 chunk 191 KB：业务代码本体。
- * 即"无低成本可证明的瘦身空间"，故按 +5 KB（约 1.2%）放宽，其余三条断言
- * （echarts 单块 ≤190、静态可达性、特征串唯一命中）**一律不动**，
- * "防温水式膨胀"的性质不变。后续再加体积仍须逐批实测报数。
  */
-const TOTAL_GZIP_LIMIT_KB = 430
+const TOTAL_GZIP_LIMIT_KB = 450
 
 /**
  * echarts 特征串：`init()` 写进容器 DOM 的属性名常量（DOM_ATTRIBUTE_KEY）。

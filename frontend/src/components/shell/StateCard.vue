@@ -160,6 +160,12 @@ function onAction(): void {
   width: 100%;
 }
 
+.sc--ready {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fb-space-2);
+}
+
 .sc-loading {
   display: flex;
   align-items: center;

@@ -44,6 +44,7 @@ import { accountApi, transactionApi } from '@/api/client'
 import { ApiError } from '@/api/errors'
 import type { AccountView, TransactionListPage, TransactionView } from '@/api/types'
 import { clearTxnWindowCache, readTxnWindowCache, writeTxnWindowCache } from '@/core/txnWindowCache'
+import { useNlqStore } from '@/stores/nlq'
 import { useSessionStore } from '@/stores/session'
 import {
   checkAndReload,
@@ -534,6 +535,9 @@ export const useLedgerDataStore = defineStore('ledgerData', () => {
         return
       }
       checkAndReload(session.ledgerId ?? 0)
+      // 「问一问」行为型触发挂钩（nlq P0）：仅本地写（记账保存成功），
+      // 内部按 recordSheet.lastSaved 引用去重，同步 pull / 跨 tab 不进此路径。
+      if (dirtyByLedger[session.ledgerId ?? 0]?.reason === 'local-write') useNlqStore().onTxSaved()
     },
   )
 

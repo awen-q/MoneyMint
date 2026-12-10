@@ -30,8 +30,8 @@
  * 下钻（环图 / 排行 / 柱）本轮只 emit 到本页并切本页状态；跳「搜索账单」需要
  * 把分类 / 标签 / 日期窗口拼成 `SearchView` 的 query，等 T49 收口时一起接。
  */
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import { elapsedDays } from '@/core/calendar'
 import { emptyFilters, filtersToQuery } from '@/core/filters'
@@ -44,6 +44,7 @@ import { usePeriodStore } from '@/stores/period'
 import { usePrivacyStore } from '@/stores/privacy'
 import { useSessionStore } from '@/stores/session'
 import MoneyText from '@/components/MoneyText.vue'
+import NlStatsStrip from '@/components/nlq/NlStatsStrip.vue'
 import StateCard from '@/components/shell/StateCard.vue'
 import SkeletonBlock from '@/components/shell/SkeletonBlock.vue'
 import MonthPicker from '@/components/shell/MonthPicker.vue'
@@ -63,6 +64,7 @@ const period = usePeriodStore()
 const privacy = usePrivacyStore()
 const session = useSessionStore()
 const router = useRouter()
+const route = useRoute()
 
 const monthOpen = ref(false)
 /** 周期粒度（周 / 月 / 年）：页面级浏览态，不进 store（只有统计页用）。 */
@@ -73,8 +75,44 @@ const drilledCategory = ref<{ id: number | null; label: string } | null>(null)
 const barDirection = ref<'expense' | 'income'>('expense')
 
 onMounted(() => {
+  // 「问一问」直跳参数（nlq P0）：URL 携带 from/to/currency 结构化参数时
+  // 落到浏览态（cursor 取 from 所在月；scope/level/top/category 由 P1 消费）。
+  applyNlQuery(route.query)
   void data.ensure()
 })
+
+/**
+ * 同路由只换 query（`router.push({name:'stats', query})`）时组件实例复用、
+ * 不重新 mount —— 必须在 query 变化时重新应用，否则「URL 变了页面没变」，
+ * 用户会以为在看新区间（静默错账）。**单向写入**：只读 query、从不回写，
+ * 因此无循环风险（页面内手动换月不触碰 query）。
+ */
+watch(
+  () => route.query,
+  (query) => {
+    applyNlQuery(query)
+  },
+)
+
+/**
+ * 消费问一问跳转参数：`from`/`to`（`YYYY-MM-DD`，取 from 所在月为浏览月）与
+ * `currency`。参数缺省 / 非法一律静默跳过（保持当前浏览态，与
+ * `filtersFromQuery` 的「非法值丢弃」口径一致）。
+ */
+function applyNlQuery(query: ReturnType<typeof useRoute>['query']): void {
+  const from = typeof query['from'] === 'string' ? query['from'] : ''
+  if (/^\d{4}-\d{2}-\d{2}$/.test(from)) {
+    const year = Number(from.slice(0, 4))
+    const month = Number(from.slice(5, 7))
+    if (month >= 1 && month <= 12) {
+      period.setStatsMonth(year, month)
+    }
+  }
+  const currency = typeof query['currency'] === 'string' ? query['currency'] : ''
+  if (currency !== '') {
+    period.setCommodity(currency)
+  }
+}
 
 const year = computed(() => period.stats.year)
 const month = computed(() => period.stats.month)
@@ -375,6 +413,10 @@ const currencyOptions = computed(() => {
     <header class="stats__hero">
       <h1 class="stats__title">{{ t('shell.nav.stats') }}</h1>
     </header>
+
+    <!-- 「问一问」细条（nlq P0）：tab 工具卡之上，点击展开复用输入面板；
+         不参与触发引擎（不出会话卡、不动冷却）。 -->
+    <NlStatsStrip />
 
     <!-- 工具卡（S-01 / S-05）：第一行 = 子页 chips + spacer + 月份组；
          第二行 = 周期 seg + spacer + 币种 seg。
