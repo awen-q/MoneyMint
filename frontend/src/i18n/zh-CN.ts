@@ -1554,6 +1554,9 @@ export const zhCN = {
   'offline.needNetwork': '需联网后才能操作',
   // D3：真正断网 + 强制改密时，保存键禁用必须配一句可理解的解释
   'offline.needNetworkChangePassword': '修改密码需要联网，请恢复网络后重试',
+  // P1 离线读兜底：默认账户未联网确认 + 本地只读提示
+  'settings.defaultOfflineUnverified': '离线未确认',
+  'offline.localOnly': '离线仅显示本地已有数据，部分内容暂不可用',
 }
 
 /** 消息键类型：由源语言字典推导；en.ts 必须逐键给出英文（缺失即 typecheck 红）。 */

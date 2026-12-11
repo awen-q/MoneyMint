@@ -238,6 +238,25 @@ export const useSyncStore = defineStore('sync', () => {
     }
   }
 
+  /**
+   * 交易本地镜像（P1 离线读兜底 / T01）：读当前账本 IndexedDB 的全量交易。
+   *
+   * 与 `getCachedAccounts()` 同构的只读薄封装：未选账本 / 存储打开失败 /
+   * 脏返回值一律返回 `[]`，绝不抛错。注意返回 `[]` 既可能是「真没数据」也可能是
+   * 「读失败」——调用方必须配合来源状态判定，不能把空数组当成权威空态。
+   */
+  async function getCachedTxns(): Promise<LocalTxn[]> {
+    try {
+      const ledgerId = getLedgerId()
+      if (ledgerId === null) return []
+      const store = await ensureStore()
+      const rows = await store.getAllTxns(ledgerId)
+      return Array.isArray(rows) ? rows.slice() : []
+    } catch {
+      return []
+    }
+  }
+
   /** 离线兜底：本地落一笔交易并入队（AC-04）。uuid 为本地 `loc-*` 生成。 */
   async function recordTxnOffline(txn: LocalTxn, pending: PendingChange): Promise<void> {
     const engine = await ensureEngine()
@@ -315,6 +334,7 @@ export const useSyncStore = defineStore('sync', () => {
     syncNow,
     loadQueues,
     getCachedAccounts,
+    getCachedTxns,
     recordTxnOffline,
     retryPending,
     reviveDead,

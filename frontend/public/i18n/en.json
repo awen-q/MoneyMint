@@ -1400,5 +1400,7 @@
   "syncP1.queued": "Requeued; retrying now",
   "offline.banner": "You are offline; showing cached data. It refreshes automatically when back online.",
   "offline.needNetwork": "This action requires a network connection.",
-  "offline.needNetworkChangePassword": "Changing your password requires a network connection; please reconnect and retry"
+  "offline.needNetworkChangePassword": "Changing your password requires a network connection; please reconnect and retry",
+  "settings.defaultOfflineUnverified": "Not confirmed offline",
+  "offline.localOnly": "Offline: showing only locally available data; some content is unavailable"
 }

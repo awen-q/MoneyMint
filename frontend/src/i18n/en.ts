@@ -1665,4 +1665,7 @@ export const en: Record<MessageKey, string> = {
   'offline.needNetwork': 'This action requires a network connection.',
   'offline.needNetworkChangePassword':
     'Changing your password requires a network connection; please reconnect and retry',
+  // P1 offline read fallback: unverified default account + local-only notice
+  'settings.defaultOfflineUnverified': 'Not confirmed offline',
+  'offline.localOnly': 'Offline: showing only locally available data; some content is unavailable',
 }
