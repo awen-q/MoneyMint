@@ -187,12 +187,17 @@ function parseSingle(match: RegExpExecArray, now: Date): ParsedTime | null {
       return null
     }
     const two = (value: number): string => (value < 10 ? `0${value}` : String(value))
+    const toKey = `${end.getFullYear()}-${two(end.getMonth() + 1)}-01`
+    // 标签取「半开区间右边界（to）的前一天」的年月：`to` 是次月 1 日，
+    // 拿它直接取月会把边界月算进来（1 月边界还会退化成「0 月」）。
+    const toDate = new Date(end.getFullYear(), end.getMonth(), 1)
+    const last = new Date(toDate.getFullYear(), toDate.getMonth(), toDate.getDate() - 1)
     return {
       range: {
         from: `${start.getFullYear()}-${two(start.getMonth() + 1)}-01`,
-        to: `${end.getFullYear()}-${two(end.getMonth() + 1)}-01`,
+        to: toKey,
       },
-      label: `最近三个月（${start.getFullYear()}年${start.getMonth() + 1}月至${end.getFullYear()}年${end.getMonth()}月）`,
+      label: `最近三个月（${start.getFullYear()}年${start.getMonth() + 1}月至${last.getFullYear()}年${last.getMonth() + 1}月）`,
       confidence: 0.9,
       explicit: true,
     }

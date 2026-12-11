@@ -71,12 +71,25 @@ function findCategory(text: string): CategoryHit | null {
  * 的「总共」是意图词，不是没收录的分类）。
  */
 const NON_CATEGORY_RE =
-  /(?:这个月|本月|上个月|上月|今年|这一年|去年|最近三个月|近三个月|最近3个月|近3个月|个月|总共|一共|总支出|支出总额|支出|花费|花销|开销|多少钱|[的了吗呢吧都钱我你他她它咱很太和跟与比还再又刚已经])/
+  /(?:这个月|本月|上个月|上月|今年|这一年|去年|最近三个月|近三个月|最近3个月|近3个月|个月|主要|大概|大约|差不多|一般|平时|分别|大部分|平均|整体|总共|一共|总支出|支出总额|支出|花费|花销|开销|多少钱|[的了吗呢吧都钱我你他她它咱很太和跟与比还再又刚已经])/
+
+/**
+ * 动词前「已收尾的修饰词」：这些词直接结束在动词前，整段都不是分类尝试。
+ * 必须按**后缀锚定**判定（「差不多」是 3 字，只看最短 2 字后缀会切成「不多」
+ * 误判为未知分类）。
+ */
+const MODIFIER_END_RE =
+  /(?:主要|大概|大约|差不多|一般|平时|分别|大部分|平均|整体|总共|一共)$/
 
 /** 候选即「紧邻动词前 2~4 个汉字后缀」：首个合法后缀可解释 → 不猜；否则取它。 */
 function unknownNounBefore(text: string, verb: string): string | null {
   const index = text.indexOf(verb)
   if (index < 2) {
+    return null
+  }
+  // 第一层：动词前紧挨着已知修饰词（主要 / 大概 / 差不多…）→ 不是分类尝试。
+  const head = text.slice(Math.max(0, index - 6), index)
+  if (MODIFIER_END_RE.test(head)) {
     return null
   }
   const isKnown = (noun: string): boolean =>

@@ -183,6 +183,18 @@ describe('parseTimeExpr（单表达式）', () => {
     expect(parsed?.confidence).toBe(0.7)
   })
 
+  it('「最近三个月」标签不含「0月」：2026-12 锚点 → 2026年10月至2026年12月', () => {
+    const parsed = parseTimeExpr('最近三个月的支出趋势', new Date(2026, 11, 11))
+    expect(parsed?.label).toBe('最近三个月（2026年10月至2026年12月）')
+    expect(parsed?.label ?? '').not.toContain('年0月')
+  })
+
+  it('1 月锚点跨年：2027-01-15 → 2026年11月至2027年1月', () => {
+    const parsed = parseTimeExpr('最近三个月', new Date(2027, 0, 15))
+    expect(parsed?.label).toBe('最近三个月（2026年11月至2027年1月）')
+    expect(parsed?.range).toEqual({ from: '2026-11-01', to: '2027-02-01' })
+  })
+
   it('无时间词返回 null', () => {
     expect(parseTimeExpr('帮个忙', now)).toBeNull()
   })

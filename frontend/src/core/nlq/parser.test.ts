@@ -181,6 +181,35 @@ describe('分类槽位', () => {
   })
 })
 
+describe('修饰词不误判为未知分类（Bug 回归：主要/大概/差不多…）', () => {
+  /** 2026-12-11 实机锚点：问「11 月」→ 2026 年 11 月。 */
+  const NOW_DEC = new Date(2026, 11, 11)
+
+  for (const word of ['主要', '大概', '大约', '差不多', '一般', '平时', '分别']) {
+    it(`「11 月的钱${word}花在哪儿了？」→ high / breakdown / unmatched 为空`, () => {
+      const r = parse(`11 月的钱${word}花在哪儿了？`, NOW_DEC)
+      expect(r.tier).toBe('high')
+      expect(r.confidence).toBeGreaterThanOrEqual(0.9)
+      expect(r.query?.intent).toBe('expense_breakdown')
+      expect(r.query?.range).toEqual({ from: '2026-11-01', to: '2026-12-01' })
+      expect(r.unmatched).toHaveLength(0)
+    })
+  }
+
+  it('「这个月主要花在哪儿了」→ 同样 high', () => {
+    const r = parse('这个月主要花在哪儿了', NOW_DEC)
+    expect(r.tier).toBe('high')
+    expect(r.query?.range).toEqual({ from: '2026-12-01', to: '2027-01-01' })
+    expect(r.unmatched).toHaveLength(0)
+  })
+
+  it('修饰词不误伤分类槽位：「这个月餐饮花了多少」仍是分类 mid', () => {
+    const r = parse('这个月餐饮花了多少', NOW_DEC)
+    expect(r.query?.categoryPrefix).toBe('Expenses:食品饮料')
+    expect(r.tier).toBe('mid')
+  })
+})
+
 describe('未识别片段（不猜、降级、上报）', () => {
   it('29 「这个月买房花了多少」→ 词典未收录，low + unmatched=[买房]', () => {
     const r = parseOf('这个月买房花了多少')
