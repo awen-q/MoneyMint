@@ -18,6 +18,8 @@ import { LOCALES, locale, setLocale, t, type Locale } from '@/i18n'
 import { ApiError } from '@/api/errors'
 import type { AccountView } from '@/api/types'
 import { roleLabel } from '@/core/batch3'
+import { NL_TIERS, type NlTier } from '@/core/nlq'
+import { cachedToAccountViews, findAccountByUuid } from '@/core/offlineFallback'
 import {
   DEFAULT_ACCOUNT_KINDS,
   clearDefaultAccounts,
@@ -25,10 +27,29 @@ import {
   readDefaultAccounts,
   type DefaultAccountKind,
 } from '@/core/storage'
+import { useNlqStore } from '@/stores/nlq'
 import { useSessionStore } from '@/stores/session'
 
 const session = useSessionStore()
 const router = useRouter()
+
+// 「问一问」四档设置（nlq P0）：本地偏好（localStorage 按 member_id），
+// 不改任何既有设置项；off 即全关（只留主动入口、不累计划掉计数）。
+// 注意：既有设置页隔离单测不安装 Pinia（session 等依赖全 mock），此环境下
+// store 不可用 —— 捕获后分组整体隐藏（nlqAvailable === false），既有用例
+// 不受影响；生产入口恒有 Pinia。
+const nlq: ReturnType<typeof useNlqStore> | null = (() => {
+  try {
+    return useNlqStore()
+  } catch {
+    return null
+  }
+})()
+
+const nlqAvailable = computed<boolean>(() => nlq !== null)
+
+/** 当前档位（store 不可用时恒 quiet，仅影响只读展示）。 */
+const nlqTier = computed<NlTier>(() => nlq?.tier ?? 'quiet')
 
 const registrationEnabled = ref<boolean | null>(null)
 const registrationBusy = ref(false)
@@ -37,6 +58,17 @@ const notice = ref('')
 const accounts = ref<AccountView[]>([])
 const defaults = ref<Partial<Record<DefaultAccountKind, string>>>({})
 const accountsLoaded = ref(false)
+
+/**
+ * 默认账户行的来源态（P1 四态兜底）：
+ * - `network`：网络权威（含 200 空数组），唯一允许判定「已删除」的态；
+ * - `cache_hit`：网络失败但本地镜像有数据，只显示名称并标注「离线未确认」；
+ * - `cache_empty`：网络失败且本地无数据，只给「离线未确认」占位；
+ * - `unloaded`：尚未发起加载；
+ * - `load_failed`：加载链路自身抛错，走错误 + 重试，绝不伪装空态。
+ */
+type AccountsState = 'network' | 'cache_hit' | 'cache_empty' | 'unloaded' | 'load_failed'
+const accountsState = ref<AccountsState>('unloaded')
 
 const isAdmin = computed(() => session.user !== null && session.user.is_admin === true)
 const currentRole = computed(() => {
@@ -72,6 +104,57 @@ const appearanceHint = computed<string>(() => {
 function pickAppearance(value: ThemePreference): void {
   setThemePreference(value)
 }
+
+// ---------- 「问一问」四档（nlq P0，文案定稿） ----------
+
+interface NlTierOption {
+  value: NlTier
+  label: string
+  desc: string
+}
+
+/** 四档单选（NL_TIERS 顺序即展示序：quiet 默认在前）。 */
+const NLQ_TIER_OPTIONS: NlTierOption[] = [
+  {
+    value: 'quiet',
+    label: '少打扰',
+    desc: '默认。按默认规则提醒：月底节律、久未回访、大额异常时才问。',
+  },
+  {
+    value: 'normal',
+    label: '常提醒',
+    desc: '提醒更勤：冷却与回访间隔减半，节律窗口内每天可提醒。',
+  },
+  {
+    value: 'always',
+    label: '每次都可能问',
+    desc: '取消每日提醒上限，但划掉后的冷却仍然生效。',
+  },
+  {
+    value: 'off',
+    label: '不用提醒',
+    desc: '全部关闭，只保留统计页的主动入口，也不再累计划掉次数。',
+  },
+]
+
+function pickNlTier(value: NlTier): void {
+  if (nlq === null) {
+    return
+  }
+  nlq.setNlTier(value)
+}
+
+/** 静默期提示（累计 5 次划掉的 14 天完全静默窗口内展示；off 档不展示）。 */
+const nlqSilenceHint = computed<string | null>(() => {
+  if (nlq === null || nlq.tier === 'off') {
+    return null
+  }
+  const info = nlq.cooldownInfo
+  if (info === null || !info.showOffHint || info.silentUntil === null) {
+    return null
+  }
+  return `因连续划掉，问一问已静默至 ${info.silentUntil}；可在此调低提醒档位。`
+})
 
 /** 语言切换弹层是否打开（阶段 1 唯一迁移项；本页其余文案阶段 2 迁移）。 */
 const languageOpen = ref(false)
@@ -166,46 +249,111 @@ async function toggleRegistration(): Promise<void> {
   }
 }
 
+/**
+ * 读取默认账户位对应的 uuid 列表与账户明细。
+ *
+ * 关键语义：网络失败时绝不把 `accounts` 清空后按「权威空态」渲染——否则所有
+ * 默认账户行会全部误报「（已删除）」。改为读本地账户镜像；镜像有数据显示名称
+ * 并标注未确认，镜像无数据只给占位，加载链路自身抛错才进 `load_failed`。
+ */
 async function loadDefaults(): Promise<void> {
+  accountsLoaded.value = false
+  accountsState.value = 'unloaded'
   const id = session.ledgerId
   if (id === null) {
+    // 未选账本：默认账户映射必然为空，这是确定性的空态，不是离线兜底。
+    defaults.value = {}
+    accounts.value = []
+    accountsState.value = 'network'
+    accountsLoaded.value = true
     return
   }
-  defaults.value = readDefaultAccounts(id)
   try {
-    const res = await accountApi.list({ includeClosed: true })
-    accounts.value = Array.isArray(res.accounts) ? res.accounts : []
+    defaults.value = readDefaultAccounts(id)
+
+    let rows: AccountView[] | null = null
+    try {
+      const res = await accountApi.list({ includeClosed: true })
+      rows = Array.isArray(res.accounts) ? res.accounts : []
+    } catch {
+      // 网络腿失败：只有这时才让本地镜像说话（200 空数组不进这里）。
+      rows = null
+    }
+
+    if (rows !== null) {
+      accounts.value = rows
+      accountsState.value = 'network'
+      return
+    }
+
+    try {
+      // 按需加载同步 store：在线快路径不把 IndexedDB / Pinia 依赖拖进设置页。
+      const { useSyncStore } = await import('@/stores/sync')
+      const cache = await useSyncStore().getCachedAccounts()
+      if (cache.length > 0) {
+        accounts.value = cachedToAccountViews(cache)
+        accountsState.value = 'cache_hit'
+      } else {
+        accounts.value = []
+        accountsState.value = 'cache_empty'
+      }
+    } catch {
+      accounts.value = []
+      accountsState.value = 'load_failed'
+    }
   } catch {
     accounts.value = []
+    accountsState.value = 'load_failed'
+  } finally {
+    // 修「永久读取中」：任何出口（含异常）都必须结束加载态。
+    accountsLoaded.value = true
   }
-  accountsLoaded.value = true
+}
+
+/** 重试按钮：重新走完整加载链路，不保留上一次的失败态。 */
+function reloadDefaults(): void {
+  void loadDefaults()
+}
+
+/** 默认行是否有 uuid（未设置的账户位不参与任何来源判定）。 */
+function hasDefaultUuid(kind: DefaultAccountKind): boolean {
+  const uuid = defaults.value[kind]
+  return uuid !== undefined && uuid !== ''
+}
+
+/** 该行是否处于「离线未确认」：本地数据不能证明账户存在，也不能证明已删除。 */
+function isDefaultUnverified(kind: DefaultAccountKind): boolean {
+  return (
+    hasDefaultUuid(kind) &&
+    (accountsState.value === 'cache_hit' || accountsState.value === 'cache_empty')
+  )
 }
 
 function defaultLabel(kind: DefaultAccountKind): string {
-  const uuid = defaults.value[kind]
-  if (uuid === undefined || uuid === '') {
+  const uuid = defaults.value[kind] ?? ''
+  if (!hasDefaultUuid(kind)) {
     return t('settings.notSet')
   }
-  for (const account of accounts.value) {
-    if (account.uuid === uuid) {
-      return account.display_name || account.name
-    }
+  const account = findAccountByUuid(accounts.value, uuid)
+  if (accountsState.value === 'network') {
+    // 只有网络权威态才允许下「已删除」结论。
+    return account === null ? t('settings.defaultDeleted') : account.display_name || account.name
   }
-  return t('settings.defaultDeleted')
+  if (accountsState.value === 'cache_hit' && account !== null) {
+    // 本地命中只给名称 + 行内未确认标记：既不判「已删除」，也不权威宣称存在。
+    return `${account.display_name || account.name} · ${t('settings.defaultOfflineUnverified')}`
+  }
+  return t('settings.defaultOfflineUnverified')
 }
 
-/** 「已删除」占位判定：走同一字典键，避免模板里硬编码中文比较（en 下也会失配）。 */
+/** 「已删除」样式判定：仅网络权威且 uuid 未命中时为真（禁离线误判）。 */
 function isDefaultMissing(kind: DefaultAccountKind): boolean {
-  const uuid = defaults.value[kind]
-  if (uuid === undefined || uuid === '') {
-    return false
-  }
-  for (const account of accounts.value) {
-    if (account.uuid === uuid) {
-      return false
-    }
-  }
-  return true
+  const uuid = defaults.value[kind] ?? ''
+  return (
+    accountsState.value === 'network' &&
+    hasDefaultUuid(kind) &&
+    findAccountByUuid(accounts.value, uuid) === null
+  )
 }
 
 function clearDefaults(): void {
@@ -225,6 +373,10 @@ async function logout(): Promise<void> {
 
 watch(() => session.ledgerId, () => { void loadDefaults() })
 onMounted(() => {
+  // 「问一问」：刷新时间锚点以展示静默期状态（偏好装载由 store 自管）。
+  if (nlq !== null) {
+    nlq.refreshNow(new Date())
+  }
   void loadRegistration()
   void loadDefaults()
 })
@@ -266,13 +418,27 @@ onMounted(() => {
           @click="clearDefaults"
         >{{ t('settings.clearAllDefaults') }}</button>
       </div>
-      <p v-if="!accountsLoaded" class="set__state">{{ t('settings.readingDefaults') }}</p>
+      <p v-if="!accountsLoaded || accountsState === 'unloaded'" class="set__state">
+        {{ t('settings.readingDefaults') }}
+      </p>
+      <p v-else-if="accountsState === 'load_failed'" class="set__state set__state--err js-defaults-load-failed" role="alert">
+        <span>{{ t('common.error') }}</span>
+        <button type="button" class="fb-btn-ghost set__btn js-defaults-reload" @click="reloadDefaults">
+          {{ t('common.reload') }}
+        </button>
+      </p>
       <dl v-else class="set__defaults">
         <template v-for="kind in DEFAULT_ACCOUNT_KINDS" :key="kind">
           <dt>{{ defaultAccountLabel(kind) }}</dt>
-          <dd :class="{ 'set__missing': isDefaultMissing(kind) }">{{ defaultLabel(kind) }}</dd>
+          <dd
+            :class="{ 'set__missing': isDefaultMissing(kind), 'set__unverified': isDefaultUnverified(kind) }"
+            :data-offline-unverified="isDefaultUnverified(kind) ? 'true' : undefined"
+          >{{ defaultLabel(kind) }}</dd>
         </template>
       </dl>
+      <p v-if="accountsState === 'cache_hit' || accountsState === 'cache_empty'" class="set__hint js-offline-local-only">
+        {{ t('offline.localOnly') }}
+      </p>
       <p class="set__hint">{{ t('settings.defaultHint') }}</p>
     </div>
 
@@ -295,6 +461,37 @@ onMounted(() => {
       </div>
     </div>
 
+    <!-- 「问一问」四档分组（nlq P0）：四档单选 + 每档一句说明 + 静默期提示；
+         不改既有设置项。偏好按 member_id 存 localStorage。
+         Pinia 不可用（既有隔离单测环境）时整组隐藏。 -->
+    <div v-if="nlqAvailable" class="fb-card set__card set__nlq" data-testid="nlq-settings">
+      <div>
+        <strong>问一问</strong>
+        <p class="fb-muted" data-testid="nlq-settings-hint">
+          {{ nlqSilenceHint ?? '在账单页主动问你要不要看账单，按档位提醒；随时可调。' }}
+        </p>
+      </div>
+      <div class="set__nlq-options" role="radiogroup" aria-label="问一问提醒档位">
+        <button
+          v-for="option in NLQ_TIER_OPTIONS"
+          :key="option.value"
+          type="button"
+          role="radio"
+          class="set__nlq-option"
+          :class="{ 'set__nlq-option--on': nlqTier === option.value }"
+          :aria-checked="nlqTier === option.value"
+          :data-testid="`nlq-tier-${option.value}`"
+          @click="pickNlTier(option.value)"
+        >
+          <span class="set__nlq-name">
+            {{ option.label }}
+            <em v-if="option.value === 'quiet'" class="set__nlq-default">默认</em>
+          </span>
+          <span class="set__nlq-desc">{{ option.desc }}</span>
+        </button>
+      </div>
+    </div>
+
     <!-- 语言 / Language：阶段 1 的设置项，选中即全站生效（本页其余文案阶段 2 迁移） -->
     <div class="fb-card set__card set__links">
       <button type="button" class="set__link" @click="languageOpen = true">
@@ -302,7 +499,6 @@ onMounted(() => {
         <span class="fb-muted">{{ currentLocaleLabel }} ›</span>
       </button>
     </div>
-
     <SelectSheet
       :open="languageOpen"
       :title="t('settings.languageDialog')"
@@ -397,8 +593,10 @@ onMounted(() => {
 .set__defaults dt { color: var(--fb-sub); }
 .set__defaults dd { margin: 0; text-align: right; }
 .set__missing { color: var(--fb-danger); }
+.set__unverified { color: var(--fb-sub); }
 .set__hint, .set__registration p { margin: 10px 0 0; font-size: 11px; color: var(--fb-sub); line-height: 1.6; }
 .set__state { margin: 10px 0 0; font-size: 12px; color: var(--fb-sub); }
+.set__state--err { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--fb-danger); }
 .set__appearance { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .set__appearance strong { font-size: 13px; }
 /* 外观三段 seg：与 PeriodSeg 同款（soft 底胶囊容器，选中态实心卡片色）。 */
@@ -424,113 +622,6 @@ onMounted(() => {
 .set__lang-row--on { border-color: var(--fb-blue); background: var(--fb-blue-soft); }
 .set__lang-row:focus-visible { outline: 2px solid var(--fb-blue); outline-offset: 2px; }
 .set__lang-check { flex: none; color: var(--fb-blue); font-size: 14px; font-weight: 700; }
-</style>
-import { NL_TIERS, type NlTier } from '@/core/nlq'
-import { useNlqStore } from '@/stores/nlq'
-// 「问一问」四档设置（nlq P0）：本地偏好（localStorage 按 member_id），
-// 不改任何既有设置项；off 即全关（只留主动入口、不累计划掉计数）。
-// 注意：既有设置页隔离单测不安装 Pinia（session 等依赖全 mock），此环境下
-// store 不可用 —— 捕获后分组整体隐藏（nlqAvailable === false），既有用例
-// 不受影响；生产入口恒有 Pinia。
-const nlq: ReturnType<typeof useNlqStore> | null = (() => {
-  try {
-    return useNlqStore()
-  } catch {
-    return null
-  }
-})()
-
-const nlqAvailable = computed<boolean>(() => nlq !== null)
-
-/** 当前档位（store 不可用时恒 quiet，仅影响只读展示）。 */
-const nlqTier = computed<NlTier>(() => nlq?.tier ?? 'quiet')
-
-// ---------- 「问一问」四档（nlq P0，文案定稿） ----------
-
-interface NlTierOption {
-  value: NlTier
-  label: string
-  desc: string
-}
-
-/** 四档单选（NL_TIERS 顺序即展示序：quiet 默认在前）。 */
-const NLQ_TIER_OPTIONS: NlTierOption[] = [
-  {
-    value: 'quiet',
-    label: '少打扰',
-    desc: '默认。按默认规则提醒：月底节律、久未回访、大额异常时才问。',
-  },
-  {
-    value: 'normal',
-    label: '常提醒',
-    desc: '提醒更勤：冷却与回访间隔减半，节律窗口内每天可提醒。',
-  },
-  {
-    value: 'always',
-    label: '每次都可能问',
-    desc: '取消每日提醒上限，但划掉后的冷却仍然生效。',
-  },
-  {
-    value: 'off',
-    label: '不用提醒',
-    desc: '全部关闭，只保留统计页的主动入口，也不再累计划掉次数。',
-  },
-]
-
-function pickNlTier(value: NlTier): void {
-  if (nlq === null) {
-    return
-  }
-  nlq.setNlTier(value)
-}
-
-/** 静默期提示（累计 5 次划掉的 14 天完全静默窗口内展示；off 档不展示）。 */
-const nlqSilenceHint = computed<string | null>(() => {
-  if (nlq === null || nlq.tier === 'off') {
-    return null
-  }
-  const info = nlq.cooldownInfo
-  if (info === null || !info.showOffHint || info.silentUntil === null) {
-    return null
-  }
-  return `因连续划掉，问一问已静默至 ${info.silentUntil}；可在此调低提醒档位。`
-})
-
-  // 「问一问」：刷新时间锚点以展示静默期状态（偏好装载由 store 自管）。
-  if (nlq !== null) {
-    nlq.refreshNow(new Date())
-  }
-    <!-- 「问一问」四档分组（nlq P0）：四档单选 + 每档一句说明 + 静默期提示；
-         不改既有设置项。偏好按 member_id 存 localStorage。
-         Pinia 不可用（既有隔离单测环境）时整组隐藏。 -->
-    <div v-if="nlqAvailable" class="fb-card set__card set__nlq" data-testid="nlq-settings">
-      <div>
-        <strong>问一问</strong>
-        <p class="fb-muted" data-testid="nlq-settings-hint">
-          {{ nlqSilenceHint ?? '在账单页主动问你要不要看账单，按档位提醒；随时可调。' }}
-        </p>
-      </div>
-      <div class="set__nlq-options" role="radiogroup" aria-label="问一问提醒档位">
-        <button
-          v-for="option in NLQ_TIER_OPTIONS"
-          :key="option.value"
-          type="button"
-          role="radio"
-          class="set__nlq-option"
-          :class="{ 'set__nlq-option--on': nlqTier === option.value }"
-          :aria-checked="nlqTier === option.value"
-          :data-testid="`nlq-tier-${option.value}`"
-          @click="pickNlTier(option.value)"
-        >
-          <span class="set__nlq-name">
-            {{ option.label }}
-            <em v-if="option.value === 'quiet'" class="set__nlq-default">默认</em>
-          </span>
-          <span class="set__nlq-desc">{{ option.desc }}</span>
-        </button>
-      </div>
-    </div>
-
 /* 「问一问」四档单选（nlq P0）：整行可点，选中态描边高亮（与语言行同款风格）。 */
 .set__nlq-options { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 0; }
 .set__nlq-option { display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; border: 1px solid var(--fb-line); border-radius: var(--fb-radius-input); background: var(--fb-card); color: var(--fb-ink); font-family: inherit; text-align: left; cursor: pointer; }
@@ -539,3 +630,4 @@ const nlqSilenceHint = computed<string | null>(() => {
 .set__nlq-name { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
 .set__nlq-default { font-style: normal; padding: 1px 8px; border-radius: var(--fb-radius-pill); background: var(--fb-soft); color: var(--fb-sub); font-size: 10px; font-weight: 500; }
 .set__nlq-desc { font-size: 11px; color: var(--fb-sub); line-height: 1.6; }
+</style>

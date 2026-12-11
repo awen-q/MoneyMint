@@ -33,6 +33,13 @@ const props = withDefaults(
      * - `compact`：简写，**不带币种符号**，如 `-1.2k`。日历格等 8.5px 极窄场景专用。
      */
     format?: 'full' | 'compact'
+    /**
+     * 余额 / 金额不可信（离线本地镜像没有余额快照）时直出「—」。
+     *
+     * 不能靠传字符串「—」给 `amount` 实现：`parseOrZero()` 会把它解析成 0.00，
+     * 把「拿不到」误报成「余额为零」。
+     */
+    unknown?: boolean
   }>(),
   {
     commodity: 'CNY',
@@ -40,14 +47,19 @@ const props = withDefaults(
     privacy: false,
     size: 'md',
     format: 'full',
+    unknown: false,
   },
 )
 
 const privacyStore = usePrivacyStore()
 const masked = computed(() => props.privacy || privacyStore.enabled)
 const text = computed(() => {
+  // 隐私遮挡永远第一优先级：unknown 不能把遮挡符替换掉，也不能借 compact 漏真值。
   if (masked.value) {
     return PRIVACY_MASK
+  }
+  if (props.unknown) {
+    return '—'
   }
   if (props.format === 'compact') {
     return formatCompact(props.amount, { signed: props.signed })
@@ -56,8 +68,14 @@ const text = computed(() => {
 })
 /** 负号判定跟着 `text` 走，所以 compact 档同样成立（`formatCompact` 也把负号前置）。 */
 const negative = computed(
-  () => !masked.value && text.value.charAt(0) === '-',
+  () => !masked.value && !props.unknown && text.value.charAt(0) === '-',
 )
+const ariaLabel = computed(() => {
+  if (masked.value) {
+    return '金额已隐藏'
+  }
+  return props.unknown ? '—' : text.value
+})
 </script>
 
 <template>
@@ -67,7 +85,7 @@ const negative = computed(
       `money-text--${size}`,
       { 'money-text--negative': negative, 'money-text--masked': masked },
     ]"
-    :aria-label="masked ? '金额已隐藏' : text"
+    :aria-label="ariaLabel"
   >{{ text }}</span>
 </template>
 

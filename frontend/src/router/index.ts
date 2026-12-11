@@ -125,6 +125,14 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true },
   },
   {
+    // P1 离线读兜底：按 uuid 定位账户（本地镜像没有服务端数字 id）。
+    // 两段路径不与 `:id` 冲突，现有 `?id=123` / `/accounts/123` 链接行为不变。
+    path: '/accounts/u/:uuid',
+    name: 'account-detail-uuid',
+    component: AccountDetailView,
+    meta: { requiresAuth: true },
+  },
+  {
     path: '/accounts/:id',
     name: 'account-detail',
     component: AccountDetailView,

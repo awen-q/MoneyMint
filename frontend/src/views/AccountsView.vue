@@ -10,13 +10,15 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { accountApi } from '@/api/client'
-import { ApiError } from '@/api/errors'
 import type { AccountView } from '@/api/types'
 import { balanceOf, buildAccountTree, flattenAccountTree, groupAccountsByType, isClosed } from '@/core/accounts'
+import { loadAccountsWithFallback, type SourceState } from '@/core/offlineFallback'
 import { accountLabel } from '@/core/record'
+import { isSyntheticId } from '@/core/sync/accountAdapter'
 import { t } from '@/i18n'
 import { usePrivacyStore } from '@/stores/privacy'
 import { useSessionStore } from '@/stores/session'
+import { useSyncStore } from '@/stores/sync'
 import MoneyText from '@/components/MoneyText.vue'
 import AccountForm from '@/components/AccountForm.vue'
 
@@ -28,6 +30,15 @@ const accounts = ref<AccountView[]>([])
 const loading = ref(false)
 const loadError = ref('')
 const notice = ref('')
+/**
+ * P1 离线读兜底：数据来源决定「空态 vs 失败态」、余额可信度与跳转方式。
+ * 初始 unavailable：首屏拉取完成前不把空数组误判为真空态。
+ */
+const source = ref<SourceState>('unavailable')
+const balancesTrusted = ref(false)
+
+/** 切账本时的加载序号：旧账本的迟到响应不得覆盖新账本数据。 */
+let loadSeq = 0
 
 /** 0.6.0 S2：本地挂载新建 / 增加下级表单；parent 非空即「增加下级」。 */
 const showForm = ref(false)
@@ -43,7 +54,18 @@ const groups = computed(() =>
   })),
 )
 
+/**
+ * 本地镜像没有余额快照，空组也不等于「真的没有这类账户」：
+ * 非 network 来源下隐藏空组，避免把「不知道」渲染成「没有」。
+ */
+const visibleGroups = computed(() =>
+  source.value === 'network' ? groups.value : groups.value.filter((group) => group.rows.length > 0),
+)
+
 function subtotalOf(group: { subtotal: Record<string, string> }): string {
+  if (!balancesTrusted.value) {
+    return '—'
+  }
   const value = group.subtotal[session.defaultCommodity]
   return value === undefined ? '0.00' : value
 }
@@ -54,6 +76,10 @@ function rowBalanceText(row: {
   childCount: number
   subtotal: Record<string, string>
 }): string {
+  // 不可信余额一律「—」，绝不把本地 {} 误报成 0.00；可信时隐私遮挡优先于数值展示。
+  if (!balancesTrusted.value) {
+    return '—'
+  }
   if (privacy.enabled) {
     return '••••'
   }
@@ -64,8 +90,18 @@ function rowBalanceText(row: {
   return balanceOf(row.account, session.defaultCommodity)
 }
 
+/**
+ * 本地镜像行的 id 是 syntheticId(uuid) 派生的恒负数，只是内部行标识：
+ * 详情页按 `:id` 段接收 uuid（现有 `/accounts/:id` 路由，无需新增路由），
+ * 负数 id 绝不进路由参数，也不写进任何请求。
+ */
 function openDetail(account: AccountView): void {
-  void router.push({ name: 'account-detail', params: { id: String(account.id) } })
+  const localOnly = isSyntheticId(account.id) || account.id <= 0 || source.value !== 'network'
+  const routeId = localOnly ? account.uuid : String(account.id)
+  if (routeId === '') {
+    return
+  }
+  void router.push({ name: 'account-detail', params: { id: routeId } })
 }
 
 function openCreate(): void {
@@ -105,22 +141,42 @@ function onFormSaved(): void {
 }
 
 async function load(): Promise<void> {
+  const seq = ++loadSeq
   loading.value = true
   loadError.value = ''
   try {
-    const res = await accountApi.list({ includeClosed: true })
-    accounts.value = Array.isArray(res.accounts) ? res.accounts : []
-  } catch (err) {
-    loadError.value = err instanceof ApiError ? err.message : t('accounts.errLoad')
+    const result = await loadAccountsWithFallback(
+      () => accountApi.list({ includeClosed: true }).then((res) => res.accounts),
+      // 只在网络腿失败时才取 sync store：网络成功路径不引入额外 Pinia 依赖。
+      () => useSyncStore().getCachedAccounts(),
+      () => accounts.value,
+      () => session.isOffline,
+    )
+    // 切账本期间旧请求迟到：丢弃，避免把上一账本的数据串进当前账本。
+    if (seq !== loadSeq) {
+      return
+    }
+    accounts.value = result.accounts
+    source.value = result.state
+    balancesTrusted.value = result.balancesTrusted
+    // 只有「无任何可用数据」才是可重试失败态；200 空数组是网络权威的真空态。
+    if (result.state === 'unavailable') {
+      loadError.value = t('accounts.errLoad')
+    }
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
 watch(
   () => session.ledgerId,
   () => {
+    // 新账本从零取数：内存快照不得带旧账本的行，来源标记也一并复位。
     accounts.value = []
+    source.value = 'unavailable'
+    balancesTrusted.value = false
     void load()
   },
 )
@@ -148,12 +204,17 @@ onMounted(() => {
     <div v-else-if="loading" class="fb-card accts__state">{{ t('accounts.loading') }}</div>
 
     <template v-else>
-      <div v-for="group in groups" :key="group.type" class="fb-card accts__card">
+      <div v-for="group in visibleGroups" :key="group.type" class="fb-card accts__card">
         <div class="accts__head">
           <h3>{{ group.label }}</h3>
-          <MoneyText :amount="subtotalOf(group)" :commodity="session.defaultCommodity" size="sm" />
+          <MoneyText
+            :amount="subtotalOf(group)"
+            :commodity="session.defaultCommodity"
+            size="sm"
+            :unknown="!balancesTrusted"
+          />
         </div>
-        <p v-if="group.rows.length === 0" class="accts__empty">{{ t('accounts.emptyGroup', { label: group.label }) }}</p>
+        <p v-if="source === 'network' && group.rows.length === 0" class="accts__empty">{{ t('accounts.emptyGroup', { label: group.label }) }}</p>
         <ul v-else class="accts__list">
           <li
             v-for="row in group.rows"
@@ -180,6 +241,13 @@ onMounted(() => {
         </ul>
       </div>
 
+      <!-- 轻量内联说明，不是整页离线横幅（全局 offline.banner 已有）。 -->
+      <p v-if="source === 'cache_local' || source === 'stale'" class="accts__hint fb-muted" data-source="local-only">
+        {{ t('offline.localOnly') }}
+      </p>
+      <p v-if="source === 'stale'" class="accts__hint fb-muted" data-source="stale">
+        {{ t('common.staleNotice') }}
+      </p>
       <p class="accts__hint fb-muted">{{ t('accounts.hint') }}</p>
       <p v-if="notice" class="accts__notice" role="status">{{ notice }}</p>
     </template>
