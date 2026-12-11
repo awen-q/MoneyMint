@@ -84,6 +84,40 @@
   --fb-paper-edge: rgba(90, 78, 48, 0.04);
   --fb-mask: rgba(42, 36, 26, 0.44);
   --fb-mask-strong: rgba(32, 28, 20, 0.64);
+  /* 成功态（记账成功小票机）专用不透明底：遮片与遮罩必须同色，否则吐纸时露色差。 */
+  --fb-mask-solid: #201c14;
+
+  /* 小票机外壳三兄弟（记账成功「吐纸」动画）：刻意**不随夜纸反转** ——
+     夜纸下小票仍是浅纸票面，机壳若跟着变深，纸就从深色机口里"吐"出来，逻辑反了。
+     数值是暖灰实物色，与纸面 --fb-paper 同色系但更暗一档，保证机口与纸面可分。 */
+  --fb-printer-shell: #e9e4d9;
+  --fb-printer-ink: #5f5a4e;
+  --fb-printer-led: #3f7d5c;
+
+  /* 机壳「厚度」：顶部高光 / 底部暗部（竖向渐变两端）+ 内凹 + 外投影。
+     ⚠️ 旧值里 `0 3px 0 rgba(50,42,28,.10)` 那条**硬阴影已删**：它把机头底边画厚了
+     一道，纸看起来是「贴」在机器下面，而不是从口里出来。 */
+  --fb-printer-shell-hi: #f4efe4;
+  --fb-printer-shell-lo: #d7cfbf;
+  --fb-printer-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -4px 8px rgba(50, 42, 28, 0.16), 0 8px 16px rgba(0, 0, 0, 0.28);
+
+  /* 出纸口：三段色（上暗下亮 = 内腔透光）+ 两段阴影（内凹 / 下沿细高光）。
+     ⚠️ 旧版有一条**向下**的 `0 1px 0 rgba(255,255,255,.45)`，它是纸上方那道浅色
+     分隔带的最大来源，已删。 */
+  --fb-printer-slot-top: #17130e;
+  --fb-printer-slot-mid: #2b251c;
+  --fb-printer-slot-bot: #4a4031;
+  --fb-printer-slot-inset: inset 0 1px 1px rgba(0, 0, 0, 0.75),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.16);
+  --fb-printer-slot-lip: 0 -1px 0 rgba(255, 255, 255, 0.32);
+  /* 顶部散热高光线（`.rs-printer::before` 用） */
+  --fb-printer-slot-hi: rgba(255, 255, 255, 0.45);
+  /* LED 微光：3px 绿色光晕 */
+  --fb-printer-led-glow: 0 0 0 3px rgba(63, 125, 92, 0.16);
+
+  /* 出纸口投在纸上的落影（组件里与 transparent 拼成竖向渐变） */
+  --fb-paper-cast: rgba(50, 42, 28, 0.24);
 
   /* 间距 */
   --fb-space-1: 4px;
@@ -325,6 +359,8 @@ body {
   --fb-paper-edge: rgba(0, 0, 0, 0.16);
   --fb-mask: rgba(0, 0, 0, 0.6);
   --fb-mask-strong: rgba(0, 0, 0, 0.78);
+  /* 成功态不透明底：夜纸下更深一档（遮罩与遮片同源）。 */
+  --fb-mask-solid: #0f0d09;
   --fb-overlay-scrim: rgba(0, 0, 0, 0.6);
   --fb-shadow-pop: rgba(0, 0, 0, 0.5);
   --fb-shadow-accent: rgba(0, 0, 0, 0.55);

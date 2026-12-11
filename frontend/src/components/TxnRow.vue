@@ -81,6 +81,20 @@ const metaItems = computed(() =>
 )
 
 /**
+ * 标签 chip 是否可点（= 就地编辑入口）。
+ *
+ * `drawer` 档一律只读：drawer 是为「底部抽屉 / 行本身即按钮」设计的档位，
+ * 行根节点常是 `<button>`（`interactive: true`），chip 再挂 `role="button"` +
+ * `tabindex="0"` 就构成**嵌套交互元素**（axe `nested-interactive`），
+ * 还会多一个 Tab 停点（焦点先进 chip 才到整行）。
+ *
+ * 只在 drawer 门控：`bill` / `search` 的行虽然也是 button，但那两档的标签就地编辑
+ * 是**既有产品行为**（`TransactionDetailView.tagEdit` 用例锁着 bill 档点 chip 开编辑器），
+ * 本批不动它们 —— 要根治得让行根节点与 chip 平级（结构重构），不在本次范围。
+ */
+const tagChipInteractive = computed(() => props.variant !== 'drawer')
+
+/**
  * 编辑器打开时把根元素从 button 换成 div：避免把 <input>/<button> 嵌进按钮里，
  * 也顺带阻止「编辑标签时点一下就跳详情」。关闭后恢复原档位行为。
  */
@@ -212,8 +226,10 @@ function onTagSaved(response: TagEditResponse): void {
       >
         <template v-for="(item, index) in metaItems" :key="`${item.kind}-${index}`">
           <span v-if="index > 0" class="txn-row__sep" aria-hidden="true">·</span>
+          <!-- drawer 档的标签只读（见 `tagChipInteractive`）：不挂 role / tabindex，
+               也不带 `txn-row__tag-chip`（那个类只提供 pointer 手势，静态文本不该有）。 -->
           <span
-            v-if="item.kind === 'tag'"
+            v-if="item.kind === 'tag' && tagChipInteractive"
             class="txn-row__meta-item txn-row__tag-chip"
             role="button"
             tabindex="0"

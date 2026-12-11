@@ -8,6 +8,8 @@
  *    用户会以为漏了人。
  * 2. **「另有 $X（USD）」按币种各算各的**：金额来自 `core/assets.ts` 的
  *    `foreignSubtotals`，组件只是搬上屏 —— 组件里没有任何金额加法。
+ * 3. **整行是按钮**（方案 B）：主币种行与外币行都发 `open-account`，载荷是整条
+ *    `AssetRow`（页面据此开抽屉）；行内不写 aria-label，可访问名由真实文本承担。
  */
 import { createPinia } from 'pinia'
 import { mount } from '@vue/test-utils'
@@ -110,5 +112,46 @@ describe('AssetGroupList：组头', () => {
       }),
     ])
     expect(wrapper.find('.asset-group__subtotal').text()).toContain('12,000.00')
+  })
+})
+
+describe('AssetGroupList：行可点（方案 B）', () => {
+  it('点主币种行 → emit open-account，载荷是整条行数据', async () => {
+    const wrapper = mountList([
+      group({ rows: [row({ accountId: 7, commodity: 'CNY', amount: '12000.00' })] }),
+    ])
+    const hit = wrapper.find('.asset-row__hit')
+    expect(hit.element.tagName).toBe('BUTTON')
+    await hit.trigger('click')
+
+    const events = wrapper.emitted('open-account')
+    expect(events).toHaveLength(1)
+    expect(events?.[0]?.[0]).toMatchObject({ accountId: 7, commodity: 'CNY', amount: '12000.00' })
+  })
+
+  it('点外币行同样 emit open-account（带自己的币种，不是主币种）', async () => {
+    const wrapper = mountList([
+      group({
+        rows: [row({ accountId: 1, commodity: 'CNY', amount: '12000.00' })],
+        foreignRows: [row({ accountId: 8, commodity: 'USD', amount: '150.00' })],
+        foreignSubtotals: [{ commodity: 'USD', amount: '150.00' }],
+      }),
+    ])
+    const hits = wrapper.findAll('.asset-row__hit')
+    expect(hits).toHaveLength(2)
+    await hits[1]?.trigger('click')
+
+    const events = wrapper.emitted('open-account')
+    expect(events).toHaveLength(1)
+    expect(events?.[0]?.[0]).toMatchObject({ accountId: 8, commodity: 'USD', amount: '150.00' })
+  })
+
+  it('行内不写 aria-label：读屏读到的是真实文本（名称 + 币种 + 金额）', () => {
+    const wrapper = mountList([group()])
+    const hit = wrapper.find('.asset-row__hit')
+    expect(hit.attributes('aria-label')).toBeUndefined()
+    expect(hit.text()).toContain('账户1')
+    expect(hit.text()).toContain('CNY')
+    expect(hit.text()).toContain('12,000.00')
   })
 })

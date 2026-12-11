@@ -25,7 +25,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
-import { buildAssetBreakdown, type AssetBreakdown } from '@/core/assets'
+import { buildAssetBreakdown, type AssetBreakdown, type AssetRow } from '@/core/assets'
 import { computeBalanceSummary, type BalanceSummary } from '@/core/record'
 import { t } from '@/i18n'
 import { useLedgerDataStore } from '@/stores/ledgerData'
@@ -33,6 +33,7 @@ import { usePeriodStore } from '@/stores/period'
 import { usePrivacyStore } from '@/stores/privacy'
 import { useSessionStore } from '@/stores/session'
 import AccountForm from '@/components/AccountForm.vue'
+import AccountTxnsSheet from '@/components/assets/AccountTxnsSheet.vue'
 import AssetGroupList from '@/components/assets/AssetGroupList.vue'
 import AssetHero from '@/components/assets/AssetHero.vue'
 import StateCard from '@/components/shell/StateCard.vue'
@@ -165,6 +166,42 @@ const closedNote = computed(() => {
   }
   return t('assets.closedNote', { count: String(count) })
 })
+
+/**
+ * 账户交易抽屉（方案 B）。
+ *
+ * **页内状态，不写 URL**：抽屉是「看一眼就走」的临时层，写进 URL 会污染分享链接
+ * 与前进/后退语义（返回键应该回上一页，而不是关抽屉）。
+ *
+ * 记**整条 `AssetRow`** 而不是只记 `accountId`：行粒度是「账户 × 币种」，抽屉要用
+ * 行自己的币种 / 余额 / 关户标记；只记 id 就得回 `breakdown` 里二次查找，等于把
+ * 这条口径在页面里复制一遍（迟早两处不一致）。
+ */
+const drawerRow = ref<AssetRow | null>(null)
+
+function openAccountDrawer(row: AssetRow): void {
+  drawerRow.value = row
+}
+
+function closeAccountDrawer(): void {
+  drawerRow.value = null
+}
+
+/** 抽屉里点了某笔交易：先关抽屉再跳详情（返回时不会看到一个开着的抽屉）。 */
+function openDrawerTxn(id: number): void {
+  closeAccountDrawer()
+  void router.push({ name: 'transaction-detail', query: { id: String(id) } })
+}
+
+/** 抽屉底部「账户详情与设置」：跳账户详情页（关户 / 校准 / 改展示名都在那边）。 */
+function openDrawerAccountPage(): void {
+  const row = drawerRow.value
+  if (row === null) {
+    return
+  }
+  closeAccountDrawer()
+  void router.push({ name: 'account-detail', params: { id: String(row.accountId) } })
+}
 </script>
 
 <template>
@@ -205,6 +242,7 @@ const closedNote = computed(() => {
           :groups="breakdown.groups"
           :commodity="breakdown.commodity"
           :masked="privacy.enabled"
+          @open-account="openAccountDrawer"
         />
         <p v-if="closedNote !== ''" class="assets__hint">{{ closedNote }}</p>
         <p class="assets__hint">{{ t('assets.listHint', { commodity: breakdown.commodity }) }}</p>
@@ -219,6 +257,20 @@ const closedNote = computed(() => {
       mode="create"
       @close="closeCreateForm"
       @saved="closeCreateForm"
+    />
+
+    <!-- ⑥ 账户交易抽屉（方案 B）：点资产行 → 底部抽屉分页看该账户全部交易。
+         抽屉自带滚动锁 / focus trap / ESC（复用 SelectSheet），本页只持有开关与跳转。 -->
+    <AccountTxnsSheet
+      :open="drawerRow !== null"
+      :account-id="drawerRow === null ? null : drawerRow.accountId"
+      :account-label="drawerRow === null ? '' : drawerRow.label"
+      :commodity="drawerRow === null ? breakdown.commodity : drawerRow.commodity"
+      :amount="drawerRow === null ? '0.00' : drawerRow.amount"
+      :closed="drawerRow !== null && drawerRow.closed"
+      @close="closeAccountDrawer"
+      @open-detail="openDrawerTxn"
+      @open-detail-page="openDrawerAccountPage"
     />
 
   </section>

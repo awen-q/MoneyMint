@@ -12,7 +12,7 @@
  *   无「取消」按钮，关闭只靠 ✕ + 点遮罩自身。
  * - 幂等 / 离线 / 编辑冲正 / 草稿恢复沿用既有口径，选择器契约保持不变。
  */
-import { computed, inject, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { routerKey } from 'vue-router'
 
 import {
@@ -53,6 +53,7 @@ import {
 } from '@/core/record'
 import { catIcon, recordFundAccounts } from '@/core/accounts'
 import { buildBeanSnippet } from '@/core/bean'
+import { PRIVACY_MASK } from '@/core/privacy'
 import { clearDraft, readDefaultAccounts, readDraft, setDefaultAccount, writeDraft, type DefaultAccountKind } from '@/core/storage'
 import { isSyntheticId, localToAccountView } from '@/core/sync/accountAdapter'
 import type { LocalAccount } from '@/core/sync/models'
@@ -168,6 +169,65 @@ interface ReceiptSnapshot {
 }
 
 const receipt = ref<ReceiptSnapshot | null>(null)
+
+/**
+ * 「小票机吐纸」重播键（**冗余保险，不是主要机制**）。
+ *
+ * 真正承担重播的是 `v-if="showSuccess"`：`resetForm()`（再记一笔）/ `copyLast()`
+ * 把它置回 false 时整棵成功态子树被卸载，下次保存重新挂载 → CSS 动画自然从头播。
+ * 这里的 `:key` 只是兜底「子树被复用」的场景（例如将来把 v-if 换成 v-show，
+ * 或外层改用 `<KeepAlive>`），那时元素不重挂、animation 不会自己重启。
+ * 现状下两者同时生效，行为一致。
+ */
+const receiptKey = ref(0)
+/** 票面根节点：上屏后聚焦它（**不**聚焦「再记一笔」，防误触直接记第二笔）。 */
+const receiptRootEl = ref<HTMLElement | null>(null)
+/** 打开记账浮层前的焦点元素；关闭 / 卸载后归还，键盘用户不会掉到 body。 */
+let sheetOpenerEl: HTMLElement | null = null
+
+/** 成功态读屏播报文案（视觉隐藏，成功态的唯一播报出口）。 */
+const announceText = computed(() => {
+  const snapshot = receipt.value
+  if (snapshot === null || !showSuccess.value) {
+    return ''
+  }
+  // 金额仍受隐私开关约束：读屏播报不能成为绕过遮挡的旁路。
+  const amountText = privacy.enabled ? PRIVACY_MASK : formatMoney(snapshot.amount, snapshot.commodity)
+  return snapshot.tone === 'amber'
+    ? t('record.announceSavedOffline', { amount: amountText })
+    : t('record.announceSaved', { amount: amountText })
+})
+
+/**
+ * 成功态出现：重播键 +1 → 子树以新 key 上屏（动画随之从头播）→ 下一帧聚焦票面。
+ * 默认 pre flush 保证 `:key` 在首次渲染前已是新值，不会白挂一次子树。
+ */
+watch(showSuccess, (visible) => {
+  if (!visible) {
+    return
+  }
+  receiptKey.value += 1
+  void nextTick(() => {
+    receiptRootEl.value?.focus()
+  })
+})
+
+/**
+ * 关闭后把焦点还给「打开记账浮层的那个按钮」。
+ * 触发器已不在文档（被重渲染 / 切路由）时退回移动端中央 FAB，绝不把焦点丢给 body。
+ */
+function restoreOpenerFocus(): void {
+  const target = sheetOpenerEl
+  sheetOpenerEl = null
+  if (target !== null && document.contains(target)) {
+    target.focus()
+    return
+  }
+  const fab = document.querySelector<HTMLElement>('.tb__fab')
+  if (fab !== null) {
+    fab.focus()
+  }
+}
 
 /** 分享面板：数据从票面快照组装，金额按隐私开关算成显示串，敏感内容默认全关。 */
 const shareOpen = ref(false)
@@ -1228,10 +1288,19 @@ function closePopover(): void {
   activePopover.value = ''
 }
 
-/** PC 锚定下拉的 Esc 关闭（移动底部弹层保留遮罩点击）。 */
+/** PC 锚定下拉的 Esc 关闭（移动底部弹层保留遮罩点击）；成功态 ESC 直接关浮层。 */
 function onGlobalKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && activePopover.value !== '') {
+  if (event.key !== 'Escape') {
+    return
+  }
+  if (activePopover.value !== '') {
     closePopover()
+    return
+  }
+  // 成功态没有可收起的浮层，ESC 只剩「关掉这张票」一个语义。
+  if (showSuccess.value) {
+    event.preventDefault()
+    close()
   }
 }
 
@@ -2070,6 +2139,8 @@ function hideKeypad(): void {
 }
 
 onMounted(() => {
+  // 打开瞬间的焦点元素（FAB / PC CTA），关闭时归还。
+  sheetOpenerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null
   restoreDraft()
   void loadAccounts()
   void loadCommodities()
@@ -2094,6 +2165,7 @@ onUnmounted(() => {
   document.body.classList.remove('kbd-open')
   document.documentElement.style.removeProperty('--vvh')
   kbdOpen.value = false
+  restoreOpenerFocus()
 })
 
 // 草稿按账本命名空间暂存，刷新可恢复。编辑态 / 成功态不写草稿；
@@ -2133,30 +2205,55 @@ watch(
       aria-modal="true"
       :aria-label="t('shell.record')"
     >
-      <!-- 成功态：票面即主体，不套白卡 / 标题栏 / 底部键盘 -->
-      <div v-if="showSuccess" class="rs-receipt">
-        <ReceiptSlip
-          v-if="receipt !== null"
-          :stamp="receipt.stamp"
-          :stamp-sub="receipt.stampSub"
-          :tone="receipt.tone"
-          :title="t('record.familyLedger')"
-          subtitle="FAMBEAN · DOUBLE-ENTRY JOURNAL"
-          :amount="receipt.amount"
-          :commodity="receipt.commodity"
-          :kind-label="receipt.kindLabel"
-          :rows="receipt.rows"
-          :postings="receipt.postings"
-          :bean="receipt.bean"
-          :balanced="true"
-          :foot-lines="receipt.footLines"
-          :thanks="isEditing ? t('record.receiptThanksEdit') : t('record.receiptThanks')"
-        />
+      <!-- 成功态：票面即主体，不套白卡 / 标题栏 / 底部键盘。
+           「小票机吐纸」两层：机器头（含出纸口）→ 纸面舞台（纸整体从口里向下被送出）
+           → 状态行 / 操作区。**没有遮片**：纸是真的在动，不是被"揭开"。
+           动画全部是 transform / opacity（reduced-motion 静态降级），纸面组件
+           `ReceiptSlip` 本身一字未改。 -->
+      <div
+        v-if="showSuccess"
+        :key="receiptKey"
+        ref="receiptRootEl"
+        class="rs-receipt"
+        tabindex="-1"
+      >
+        <!-- 成功态唯一播报出口（视觉隐藏）：`.rs-receipt__status` 已去掉 role=status，
+             两处同时 aria-live 会让读屏连读两遍。 -->
+        <p class="rs-receipt__announce" role="status" aria-live="polite">{{ announceText }}</p>
+
+        <!-- 机器头：纯装饰，对读屏隐藏（"打印中…"是视觉节奏文案，不是状态）。 -->
+        <div class="rs-printer" aria-hidden="true">
+          <span class="rs-printer__led"></span>
+          <span class="rs-printer__label">{{ t('record.printerBusy') }}</span>
+          <span class="rs-printer__slot"></span>
+        </div>
+
+        <div class="rs-paper-stage">
+          <div class="rs-paper-shadow" aria-hidden="true"></div>
+          <div class="rs-paper">
+            <ReceiptSlip
+              v-if="receipt !== null"
+              :stamp="receipt.stamp"
+              :stamp-sub="receipt.stampSub"
+              :tone="receipt.tone"
+              :title="t('record.familyLedger')"
+              subtitle="FAMBEAN · DOUBLE-ENTRY JOURNAL"
+              :amount="receipt.amount"
+              :commodity="receipt.commodity"
+              :kind-label="receipt.kindLabel"
+              :rows="receipt.rows"
+              :postings="receipt.postings"
+              :bean="receipt.bean"
+              :balanced="true"
+              :foot-lines="receipt.footLines"
+              :thanks="isEditing ? t('record.receiptThanksEdit') : t('record.receiptThanks')"
+            />
+          </div>
+        </div>
         <p
           v-if="receipt !== null && receipt.statusLine !== ''"
           class="rs-receipt__status"
           :class="`rs-receipt__status--${receipt.statusTone}`"
-          role="status"
         >{{ receipt.statusLine }}</p>
         <div class="rs-receipt__actions">
           <template v-if="!isEditing">
@@ -4183,13 +4280,280 @@ watch(
   flex-direction: column;
   align-items: center;
   margin: auto 0;
-  padding: 8px 0 4px;
+  /* 必须显式撑满：机头/舞台的宽度都是百分比，fit-content 下百分比按内容解析，
+     390 视口实测机头只剩 311、纸只剩 279（比改造前窄 60px）。 */
+  width: 100%;
+  /* 水平内边距归零：机头的「比纸宽 16px」用负外边距向外挑（见 `.rs-printer`），
+     不从这里的内边距里抠 —— 抠了会把纸和按钮行一起挤窄（390 实测纸 340 → 298，
+     320 屏「再记一笔」被挤成两行）。 */
+  padding: 10px 0 4px;
 }
 
+/* 票面根节点可聚焦（键盘用户先落到票上），但它不是控件 → 不出焦点框 */
+.rs-receipt:focus {
+  outline: none;
+}
+
+/* 读屏播报：视觉隐藏（与 StateCard 的骨架屏 sr 文案同口径） */
+.rs-receipt__announce {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ① 机器头：机壳 + LED + 「打印中…」+ 出纸口（纯装饰，aria-hidden）
+   机身比纸宽 32px（372 vs 340），z-index 高于纸 —— 纸从它下端那道缝里被送出来。
+   厚度只靠两件事：上高光→下暗部的竖向渐变 + 内腔阴影/外投影。
+   （旧版的 `::after` 机底压舌已整块删除：它把机头底下又垫出一条米色条，
+     纸看起来是「贴」在机器下面。） */
+.rs-printer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  /* 比纸宽 32px（左右各 16px）：用负外边距**向外挑**，末宽由 max-width 收口。
+     100vw 兜底保证 320 窄屏也不会顶出屏幕（那里只挑 10px）。 */
+  width: calc(100% + 32px);
+  max-width: min(372px, calc(100vw - 8px));
+  margin: 0 -16px;
+  min-height: 56px;
+  padding: 13px 16px 12px;
+  border-radius: 16px 16px 4px 4px;
+  background: linear-gradient(
+    180deg,
+    var(--fb-printer-shell-hi) 0%,
+    var(--fb-printer-shell) 42%,
+    var(--fb-printer-shell-lo) 100%
+  );
+  box-shadow: var(--fb-printer-shadow);
+  color: var(--fb-printer-ink);
+  font-size: 11px;
+  letter-spacing: 1px;
+  /* 必须高于纸面舞台（1），纸才会从它下面出来（遮片已删，不再有第 2 层） */
+  z-index: 3;
+  animation: rs-printer-in 160ms ease-out both;
+}
+
+/* 顶部一道高光线（散热格栅的克制版：只做一条，多了就像控件分隔条） */
+.rs-printer::before {
+  content: '';
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  top: 8px;
+  height: 1px;
+  background: var(--fb-printer-slot-hi);
+  opacity: 0.5;
+}
+
+.rs-printer__led {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--fb-radius-pill);
+  background: var(--fb-printer-led);
+  box-shadow: var(--fb-printer-led-glow);
+  /* 3 × 160ms 脉冲后回到基态（常亮）；起点与吐纸动画对齐（140ms） */
+  animation: rs-led-pulse 160ms linear 140ms 3;
+}
+
+.rs-printer__label {
+  /* 灯左 / 文字右（`justify-content: space-between` + margin-left:auto 双保险） */
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 出纸口：**槽底 = 机头底边**（`bottom:0`），5px 高、上暗下亮的三段色，
+   内凹 + 下沿一道细高光 —— 这样「槽底 / 机头底 / 纸可见顶边」三者在同一条 y=0 上，
+   纸才像从口里出来，而不是贴在机器下面垫了一条。 */
+.rs-printer__slot {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 0;
+  height: 5px;
+  border-radius: 2px;
+  background: linear-gradient(
+    180deg,
+    var(--fb-printer-slot-top) 0%,
+    var(--fb-printer-slot-mid) 55%,
+    var(--fb-printer-slot-bot) 100%
+  );
+  /* 内凹 + 下沿细高光；**不再有向下**的白色描边（那道浅带就是它造成的） */
+  box-shadow: var(--fb-printer-slot-inset), var(--fb-printer-slot-lip);
+  /* 缝口压在机壳与纸之上（机头内部层级，机头整体仍在纸之上） */
+  z-index: 4;
+}
+
+/* ② 纸面舞台 = 裁切窗口：`overflow:hidden` 让纸只在窗口里可见。
+   `margin-top:-8px` 与机头 `padding-bottom:12px` + 槽 `height:5px` 配套：
+   舞台顶 = 机头底 − 8px = 槽顶 − 3px，于是纸的可见顶边正好落在**槽的下沿**，
+   上方 8px（3px 机壳 + 5px 槽）被机头挡住，不留米色缝。
+   `padding-bottom:12px` 留给底部齿口（`.slip::after` 的 11px）。 */
+.rs-paper-stage {
+  position: relative;
+  width: 100%;
+  max-width: 340px;
+  margin-top: -8px;
+  padding-bottom: 12px;
+  overflow: hidden;
+  z-index: 1;
+}
+
+/* 出纸口投在纸上的落影：起点 8px = 舞台顶到槽底的偏移，即纸的可见顶边 */
+.rs-paper-stage::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 8px;
+  z-index: 3;
+  height: 12px;
+  pointer-events: none;
+  background: linear-gradient(180deg, var(--fb-paper-cast), transparent);
+}
+
+/* 阴影独立成层：纸面自身 box-shadow 会被舞台裁掉，改由本层承担（纸落定后淡入） */
+.rs-paper-shadow {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 2px;
+  z-index: 0;
+  height: 6px;
+  box-shadow: var(--fb-paper-shadow);
+  pointer-events: none;
+  /* 纸 140+720=860ms 落定，阴影 820ms 起淡入 240ms → 1060ms 完成 */
+  animation: rs-shadow-in 240ms linear 820ms both;
+}
+
+/* 纸面：**整体位移**（吐纸模型）。
+   0% 时整张纸在裁切窗口上方（不可见）→ 一路向下走 → 底部锯齿先探出、
+   票身继续下行、最后抬头停住。不做 scaleY（会拉扁文字），也没有遮片。 */
+.rs-paper {
+  position: relative;
+  z-index: 1;
+  animation: rs-paper-feed 720ms cubic-bezier(0.16, 0.84, 0.28, 1) 140ms both;
+}
+
+/* 机口里的纸：顶边藏在机壳内 → 顶齿口去掉、顶角改直（否则会露出圆角像卡片）；
+   左右各一条极淡边线，避免纸从深色遮罩里「化开」。阴影交给舞台阴影层。 */
+.rs-paper :deep(.slip) {
+  box-shadow: none;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+  border-left: 1px solid var(--fb-paper-edge);
+  border-right: 1px solid var(--fb-paper-edge);
+}
+
+/* 印章压字修正：小屏下 74px 的印章会盖住 `FAMBEAN · DOUBLE-ENTRY JOURNAL`，
+   缩到 56px 并内收，保证副标题在 340~390 宽度下留出 ≥4px。 */
+.rs-paper :deep(.slip__stamp) {
+  width: 56px;
+  height: 56px;
+  top: 16px;
+  right: 8px;
+  font-size: 13px;
+  letter-spacing: 1.5px;
+}
+
+.rs-paper :deep(.slip__stamp small) {
+  font-size: 7px;
+  letter-spacing: 1px;
+}
+
+.rs-paper :deep(.slip::before) {
+  display: none;
+}
+
+@keyframes rs-printer-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes rs-paper-feed {
+  0% {
+    transform: translateY(-100%);
+  }
+
+  /* 80% 走到位（先快后缓），剩 20% 留给"落定" */
+  80% {
+    transform: translateY(0);
+  }
+
+  /* 极轻的落定/下垂：纸被送到位后回弹一下，不是"抖" */
+  90% {
+    transform: translateY(2px);
+  }
+
+  100% {
+    transform: translateY(0);
+  }
+}
+
+@keyframes rs-shadow-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 0.9;
+  }
+}
+
+@keyframes rs-led-pulse {
+  0% {
+    opacity: 0.25;
+  }
+
+  50% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0.25;
+  }
+}
+
+/* 480ms 起淡入：visibility 同步切换，保证动画期间按钮不可 Tab（焦点不会掉进隐形按钮）。 */
+@keyframes rs-receipt-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+    visibility: hidden;
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    visibility: visible;
+  }
+}
+
+/* 成功态遮罩：不透明底，吐纸过程中不露出下层页面 */
 .rs-mask--receipt {
   align-items: center;
   justify-content: center;
-  background: var(--fb-mask-strong);
+  background: var(--fb-mask-solid);
 }
 
 .rs-panel--receipt {
@@ -4204,6 +4568,8 @@ watch(
 }
 
 .rs-receipt__status {
+  /* 刻意用 100%（= 机头宽度），**不**跟舞台一样收 32px：
+     四个按钮是 flex-shrink:0，320 屏收到 260px 会把「再记一笔」挤出屏幕右缘。 */
   width: 100%;
   max-width: 340px;
   margin: 16px auto 0;
@@ -4215,6 +4581,8 @@ watch(
   font-size: 11px;
   line-height: 1.6;
   text-align: center;
+  /* 纸 140+720=860ms 落定；状态行 / 按钮 880ms 起淡入 160ms（总 1040ms） */
+  animation: rs-receipt-fade-up 160ms ease-out 880ms both;
 }
 
 .rs-receipt__status--blue {
@@ -4228,9 +4596,41 @@ watch(
   display: flex;
   align-items: center;
   gap: 10px;
+  /* 同 `.rs-receipt__status`：宽度跟机头（100%），不跟纸（收 32px 会在 320 屏溢出） */
   width: 100%;
   max-width: 340px;
   margin: 14px auto 0;
+  animation: rs-receipt-fade-up 160ms ease-out 880ms both;
+}
+
+/* 减少动态效果：只留结论（票面 + 按钮立即可见），不播任何位移 / 脉冲。
+   纸直接停在终态（不留"半张纸"），机壳上的「打印中…」也隐藏 ——
+   静态画面不能谎报"正在打印"。 */
+@media (prefers-reduced-motion: reduce) {
+  .rs-printer,
+  .rs-paper,
+  .rs-paper-shadow,
+  .rs-printer__led,
+  .rs-receipt__status,
+  .rs-receipt__actions {
+    animation: none;
+  }
+
+  .rs-printer__label {
+    display: none;
+  }
+
+  .rs-paper,
+  .rs-receipt__status,
+  .rs-receipt__actions {
+    opacity: 1;
+    transform: none;
+    visibility: visible;
+  }
+
+  .rs-paper-shadow {
+    opacity: 1;
+  }
 }
 
 .rs-rcpt-btn {

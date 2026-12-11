@@ -12,11 +12,19 @@
  * 5. **组头有「N 个账户 · 另有 $X（USD）」**（稿 1164-1168）：账户数是**去重后的
  *    账户个数**（一个账户可能有主币种 + 外币两行，数行数会多数），外币金额来自
  *    `core/assets.ts` 的 `foreignSubtotals`，本组件只是搬上屏。
+ * 6. **行是按钮**（方案 B）：点一行 → `open-account` 带整条 `AssetRow` 上抛，由页面
+ *    决定开抽屉还是跳页。行内**不写 aria-label** —— 那会让读屏只念"某账户"，
+ *    把金额与币种 chip 一起吞掉；可访问名由按钮内的真实文本承担。
  */
 import { catIcon } from '@/core/accounts'
 import type { AssetGroup, AssetRow } from '@/core/assets'
 import { t } from '@/i18n'
 import MoneyText from '@/components/MoneyText.vue'
+
+const emit = defineEmits<{
+  /** 点了某个账户行（主币种行与外币行都会发），载荷是整条行数据。 */
+  (event: 'open-account', row: AssetRow): void
+}>()
 
 withDefaults(
   defineProps<{
@@ -78,15 +86,17 @@ function accountCount(group: AssetGroup): number {
       <ul class="asset-group__rows">
         <!-- 主币种行：币种 chip 紧跟名称之后（设计 `.a-name` 内含 `.cur-chip`，A-04） -->
         <li v-for="row in group.rows" :key="`${row.accountId}-${row.commodity}`" class="asset-row">
-          <span class="asset-row__name">
-            <span class="asset-row__icon" aria-hidden="true">{{ catIcon(row) }}</span>
-            {{ row.label }}
-            <span v-if="row.closed" class="asset-row__badge">{{ t('assets.closedBadge') }}</span>
-            <span class="asset-row__code">{{ row.commodity }}</span>
-          </span>
-          <span class="asset-row__amount">
-            <MoneyText :amount="row.amount" :commodity="row.commodity" :privacy="masked" size="sm" />
-          </span>
+          <button type="button" class="asset-row__hit" @click="emit('open-account', row)">
+            <span class="asset-row__name">
+              <span class="asset-row__icon" aria-hidden="true">{{ catIcon(row) }}</span>
+              {{ row.label }}
+              <span v-if="row.closed" class="asset-row__badge">{{ t('assets.closedBadge') }}</span>
+              <span class="asset-row__code">{{ row.commodity }}</span>
+            </span>
+            <span class="asset-row__amount">
+              <MoneyText :amount="row.amount" :commodity="row.commodity" :privacy="masked" size="sm" />
+            </span>
+          </button>
         </li>
         <!-- 外币行：自身币种展示，不计入上面那行小计 -->
         <li
@@ -94,15 +104,17 @@ function accountCount(group: AssetGroup): number {
           :key="`${row.accountId}-${row.commodity}`"
           class="asset-row asset-row--foreign"
         >
-          <span class="asset-row__name">
-            <span class="asset-row__icon" aria-hidden="true">{{ catIcon(row) }}</span>
-            {{ row.label }}
-            <span v-if="row.closed" class="asset-row__badge">{{ t('assets.closedBadge') }}</span>
-            <span class="asset-row__code asset-row__code--foreign">{{ row.commodity }}</span>
-          </span>
-          <span class="asset-row__amount">
-            <MoneyText :amount="row.amount" :commodity="row.commodity" :privacy="masked" size="sm" />
-          </span>
+          <button type="button" class="asset-row__hit" @click="emit('open-account', row)">
+            <span class="asset-row__name">
+              <span class="asset-row__icon" aria-hidden="true">{{ catIcon(row) }}</span>
+              {{ row.label }}
+              <span v-if="row.closed" class="asset-row__badge">{{ t('assets.closedBadge') }}</span>
+              <span class="asset-row__code asset-row__code--foreign">{{ row.commodity }}</span>
+            </span>
+            <span class="asset-row__amount">
+              <MoneyText :amount="row.amount" :commodity="row.commodity" :privacy="masked" size="sm" />
+            </span>
+          </button>
         </li>
       </ul>
     </section>
@@ -175,18 +187,38 @@ function accountCount(group: AssetGroup): number {
   padding: 0;
 }
 
-/* 资产行（A-04）：设计 `.asset-li` —— padding 9px 4px（左右各 4px，与组头对齐） */
+/* 资产行（A-04）：设计 `.asset-li`。行壳只承担分隔线；内边距下沉到行内按钮，
+   这样整行（含右侧金额）都是命中区。 */
 .asset-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 9px 4px;
   border-bottom: 1px solid var(--fb-line);
 }
 
 .asset-row:last-child {
   border-bottom: none;
+}
+
+/* 行命中区（方案 B）：撑满整行，视觉与原「名称 … 金额」排版逐字一致。
+   button 默认不继承字体与对齐，必须显式 reset，否则字号/颜色/对齐全变。 */
+.asset-row__hit {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 焦点环向内收 2px：行与行紧邻，外扩会压到相邻行 */
+.asset-row__hit:focus-visible {
+  outline: 2px solid var(--fb-blue);
+  outline-offset: -2px;
 }
 
 /* 名称 13px / 500（设计 `.a-name`，原 400） */

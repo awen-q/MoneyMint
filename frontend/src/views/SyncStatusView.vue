@@ -518,7 +518,7 @@ onBeforeUnmount(() => {
 .syn__btn--danger { color: var(--fb-danger); border-color: var(--fb-danger); }
 .syn__notice { margin: 10px 0 0; padding: 8px 12px; border-radius: var(--fb-radius-input); font-size: 12px; background: var(--fb-green-soft); color: var(--fb-green-ink); }
 
-.syn__top-error { border-left: 4px solid var(--fb-danger); background: var(--fb-danger-soft, var(--fb-soft)); }
+.syn__top-error { border-left: 4px solid var(--fb-danger); background: var(--fb-danger-soft); }
 .syn__top-title { display: block; color: var(--fb-danger); font-size: 14px; }
 .syn__top-reason { margin: 8px 0 0; font-size: 13px; font-weight: 600; line-height: 1.6; }
 .syn__top-action { margin: 4px 0 8px; font-size: 12px; color: var(--fb-sub); line-height: 1.6; }
@@ -535,7 +535,7 @@ onBeforeUnmount(() => {
 .syn__line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .syn__label { font-size: 13px; overflow-wrap: anywhere; }
 .syn__tag { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: var(--fb-soft); color: var(--fb-sub); }
-.syn__tag--warn { background: var(--fb-warn-soft, var(--fb-soft)); color: var(--fb-warn); }
+.syn__tag--warn { background: var(--fb-warn-soft); color: var(--fb-warn); }
 .syn__tag--err { background: var(--fb-soft); color: var(--fb-danger); }
 .syn__code { font-size: 10px; color: var(--fb-sub); background: var(--fb-soft); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }
 .syn__preview { margin: 6px 0 0; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
@@ -545,7 +545,7 @@ onBeforeUnmount(() => {
 .syn__details { margin-top: 4px; font-size: 11px; color: var(--fb-sub); }
 .syn__details summary { cursor: pointer; }
 .syn__raw { margin: 4px 0 0; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.syn__link { border: none; background: none; padding: 0; font-size: 11px; color: var(--fb-link, var(--fb-sub)); text-decoration: underline; cursor: pointer; }
+.syn__link { border: none; background: none; padding: 0; font-size: 11px; color: var(--fb-sub); text-decoration: underline; cursor: pointer; }
 .syn__more { margin-bottom: 8px; }
 .syn__buttons { display: flex; gap: 8px; flex-wrap: wrap; }
 .syn__grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin: 0 0 8px; font-size: 12px; }

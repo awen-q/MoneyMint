@@ -355,3 +355,44 @@ describe('TxnRow：复合交易展示标签（Bug2 回归）', () => {
     expect(built.badges).toEqual([])
   })
 })
+
+/**
+ * 嵌套交互元素门禁（axe `nested-interactive`）。
+ *
+ * drawer 档常用于「行本身就是 button」的抽屉（DayTransactionsSheet / 账户交易抽屉），
+ * 标签 chip 再挂 `role="button"` + `tabindex="0"` 就成了 button 套 button，还多一个
+ * Tab 停点。drawer 档因此只读；bill / search 的标签就地编辑是既有产品行为，不动。
+ */
+describe('TxnRow：drawer 标签只读，避免嵌套交互元素', () => {
+  const TAG_META = [
+    { kind: 'category' as const, text: '餐饮' },
+    { kind: 'tag' as const, text: '外食' },
+  ]
+
+  it('drawer 可点（根是 button）时，标签 chip 无 role / tabindex / 手势类', () => {
+    const wrapper = mountRow(makeView({ meta: TAG_META }), 'drawer', true)
+    expect(wrapper.element.tagName).toBe('BUTTON')
+
+    const chip = wrapper.findAll('.txn-row__meta-item').find((item) => item.text() === '外食')
+    expect(chip, 'drawer 档必须仍渲染标签文本（只是不可点）').toBeDefined()
+    expect(chip?.attributes('role')).toBeUndefined()
+    expect(chip?.attributes('tabindex')).toBeUndefined()
+    expect(chip?.classes()).not.toContain('txn-row__tag-chip')
+  })
+
+  it('drawer 不可点时同样只读（默认档位行为不变）', () => {
+    const wrapper = mountRow(makeView({ meta: TAG_META }), 'drawer')
+    expect(wrapper.element.tagName).toBe('DIV')
+    expect(wrapper.find('.txn-row__tag-chip').exists()).toBe(false)
+  })
+
+  it('bill / search 档标签仍可点（既有就地编辑入口不受影响）', () => {
+    for (const variant of ['bill', 'search'] as const) {
+      const wrapper = mountRow(makeView({ meta: TAG_META }), variant)
+      const chip = wrapper.find('.txn-row__tag-chip')
+      expect(chip.exists(), `${variant} 档标签应保持可点`).toBe(true)
+      expect(chip.attributes('role')).toBe('button')
+      expect(chip.attributes('tabindex')).toBe('0')
+    }
+  })
+})

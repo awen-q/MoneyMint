@@ -366,3 +366,97 @@ describe('AssetsView：创建入口（FR-1，AC-1 / AC-2）', () => {
     wrapper.unmount()
   })
 })
+
+describe('AssetsView：资产行下钻抽屉（方案 B）', () => {
+  /** 抽屉里的一条交易（账户 1 = Assets:Bank:CNY，也就是第一行）。 */
+  const DRAWER_TXN = {
+    id: 101,
+    uuid: 't-101',
+    date: '2026-11-02',
+    flag: '*',
+    description: '超市采购',
+    created_by_name: '林小满',
+    postings: [
+      { account_id: 1, account: 'Assets:Bank:CNY', commodity: 'CNY', amount: '-128.50' },
+      { account_id: 7, account: 'Expenses:Food', commodity: 'CNY', amount: '128.50' },
+    ],
+  }
+
+  beforeEach(() => {
+    // SelectSheet 打开会锁 body 滚动，关闭时 window.scrollTo 还原；jsdom 未实现，替换掉。
+    Object.defineProperty(window, 'scrollTo', { value: () => undefined, writable: true, configurable: true })
+  })
+
+  it('点资产行 → 抽屉打开，并按 {account, limit:20, with:summary} 拉该账户交易', async () => {
+    const wrapper = await mountView()
+    // 行内按钮（方案 B）：整行可点
+    const hit = wrapper.findAll('.asset-row__hit')[0]
+    expect(hit.exists()).toBe(true)
+
+    // 挂载时 ensure 已消费过一次 listPage；这里排队抽屉首屏的响应
+    h.txnListPage.mockResolvedValueOnce({
+      transactions: [DRAWER_TXN],
+      total: 1,
+      has_more: false,
+    })
+
+    await hit.trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.find('[role="dialog"]')
+    expect(dialog.exists()).toBe(true)
+    // 标题是账户展示名；读屏名说明这是"交易记录"
+    expect(wrapper.find('.ss-title').text()).toBe('显示1')
+    expect(dialog.attributes('aria-label')).toContain('账户交易记录：显示1')
+
+    // 首屏请求口径：account 取行所属账户（不是页面主币种 / 不是别的账户）
+    const drawerCall = h.txnListPage.mock.calls.find(
+      (call) => (call[0] as { account?: number }).account !== undefined,
+    )
+    expect(drawerCall).toBeDefined()
+    const query = drawerCall?.[0] as Record<string, unknown>
+    expect(query.account).toBe(1)
+    expect(query.limit).toBe(20)
+    expect(query.with).toBe('summary')
+    expect(query.cursor).toBeUndefined()
+
+    // 交易行渲染（drawer 档）与余额区块都在
+    expect(wrapper.text()).toContain('超市采购')
+    expect(wrapper.find('.atx__balance').text()).toContain('该币种余额')
+
+    wrapper.unmount()
+  })
+
+  it('抽屉里点交易 → 关抽屉并跳交易详情（命名路由 + query id）', async () => {
+    const wrapper = await mountView()
+    h.txnListPage.mockResolvedValueOnce({
+      transactions: [DRAWER_TXN],
+      total: 1,
+      has_more: false,
+    })
+    await wrapper.findAll('.asset-row__hit')[0]?.trigger('click')
+    await flushPromises()
+
+    h.push.mockClear()
+    await wrapper.find('.txn-row').trigger('click')
+
+    expect(h.push).toHaveBeenCalledWith({ name: 'transaction-detail', query: { id: '101' } })
+    // 抽屉已关：dialog 不再渲染
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('抽屉底部「账户详情与设置」→ 关抽屉并跳账户详情页', async () => {
+    const wrapper = await mountView()
+    h.txnListPage.mockResolvedValueOnce({ transactions: [], total: 0, has_more: false })
+    await wrapper.findAll('.asset-row__hit')[0]?.trigger('click')
+    await flushPromises()
+
+    h.push.mockClear()
+    await wrapper.find('.atx__detail').trigger('click')
+
+    expect(h.push).toHaveBeenCalledWith({ name: 'account-detail', params: { id: '1' } })
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})

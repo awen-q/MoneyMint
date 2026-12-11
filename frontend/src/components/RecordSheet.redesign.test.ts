@@ -25,6 +25,8 @@ const h = vi.hoisted(() => ({
   writeDraft: vi.fn(),
   newKey: vi.fn(() => 'RD-KEY-1'),
   editing: { value: null as Record<string, unknown> | null },
+  /** 隐私遮挡开关：默认关，成功态播报用例临时打开（默认值不变，不影响其他用例）。 */
+  privacyEnabled: { value: false },
 }))
 
 vi.mock('@/api/client', () => ({
@@ -54,7 +56,11 @@ vi.mock('@/stores/recordSheet', () => ({
 }))
 
 vi.mock('@/stores/privacy', () => ({
-  usePrivacyStore: () => ({ enabled: false }),
+  usePrivacyStore: () => ({
+    get enabled() {
+      return h.privacyEnabled.value
+    },
+  }),
 }))
 
 vi.mock('@/core/storage', () => ({
@@ -124,6 +130,7 @@ beforeEach(() => {
   h.writeDraft.mockReset()
   h.newKey.mockClear()
   h.editing.value = null
+  h.privacyEnabled.value = false
   document.body.classList.remove('kbd-open')
   document.documentElement.style.removeProperty('--vvh')
 })
@@ -543,5 +550,116 @@ describe('成功态只渲染票面（保存后底部不得残留表单布局）'
     const labels = wrapper.findAll('.rs-rcpt-btn').map((button) => button.text())
     expect(labels).toEqual(['返回', '分享图', '复制上一笔', '再记一笔'])
     wrapper.unmount()
+  })
+})
+
+/**
+ * 成功态「小票机吐纸」的可验证行为（QA 独立复核补充）。
+ *
+ * 动画本身是纯 CSS（jsdom 不跑动画引擎），这里只钉三件**能被断言**的事：
+ * 1. 成功态只有 1 个 live region（双播报回归）；金额受隐私开关约束；
+ * 2. 再记一笔 / 复制上一笔后再保存，票面**重新挂载**（= CSS 动画从头播的充分条件）；
+ * 3. 成功态 ESC 关闭、上屏后焦点落在票面根节点（不落在动作按钮上，防误触）。
+ */
+describe('成功态：单播报 / 隐私遮挡 / 重播 / ESC 与焦点', () => {
+  async function saveReceipt(wrapper: VueWrapper, amount = '50'): Promise<void> {
+    await openKeypad(wrapper)
+    await enterAmount(wrapper, amount)
+    await press(wrapper, '保存')
+    await flushPromises()
+  }
+
+  it('成功态只有 1 个 live region，且是视觉隐藏的公告（状态行已摘掉 role=status）', async () => {
+    const wrapper = await mountSheet({}, { keypad: false })
+    await saveReceipt(wrapper)
+
+    const live = wrapper.findAll('[role="status"], [aria-live]')
+    expect(live).toHaveLength(1)
+    expect(live[0].classes()).toContain('rs-receipt__announce')
+    // 公告带结论与金额；"打印中…" 是装饰，不进可访问树
+    expect(live[0].text()).toContain('已保存')
+    expect(live[0].text()).toContain('50.00')
+    expect(wrapper.find('.rs-printer').attributes('aria-hidden')).toBe('true')
+    // 状态行若存在，绝不能再挂 role=status（否则连读两遍）
+    const status = wrapper.find('.rs-receipt__status')
+    if (status.exists()) {
+      expect(status.attributes('role')).toBeUndefined()
+    }
+    wrapper.unmount()
+  })
+
+  it('隐私开关开启：播报金额走遮挡符，读屏不能成为绕过遮挡的旁路', async () => {
+    h.privacyEnabled.value = true
+    const wrapper = await mountSheet({}, { keypad: false })
+    await saveReceipt(wrapper)
+
+    const live = wrapper.findAll('[role="status"], [aria-live]')
+    expect(live).toHaveLength(1)
+    expect(live[0].text()).toContain('••••••')
+    expect(live[0].text()).not.toContain('50.00')
+    wrapper.unmount()
+  })
+
+  it('再记一笔后再保存：票面重新挂载（吐纸动画重播的充分条件）', async () => {
+    const wrapper = await mountSheet({}, { keypad: false })
+    await saveReceipt(wrapper, '50')
+    const first = wrapper.find('.rs-receipt').element
+    expect(first).toBeDefined()
+
+    const again = wrapper.findAll('button').find((button) => button.text() === '再记一笔')
+    expect(again, '「再记一笔」按钮不存在').toBeDefined()
+    await again!.trigger('click')
+    await flushPromises()
+    // 复位后票面消失（回到表单），否则第二笔不会重播
+    expect(wrapper.find('.rs-receipt').exists()).toBe(false)
+
+    await saveReceipt(wrapper, '30')
+    const second = wrapper.find('.rs-receipt').element
+    // 新 DOM 节点 = 新子树 = animation 从 0 重新计时
+    expect(second).not.toBe(first)
+    expect(wrapper.findAll('.rs-rcpt-btn')).toHaveLength(4)
+    expect(wrapper.findAll('[role="status"], [aria-live]')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('复制上一笔后再保存同样重新挂载（不依赖 resetForm 的清空行为）', async () => {
+    const wrapper = await mountSheet({}, { keypad: false })
+    await saveReceipt(wrapper, '50')
+    const first = wrapper.find('.rs-receipt').element
+
+    const copy = wrapper.findAll('button').find((button) => button.text() === '复制上一笔')
+    expect(copy, '「复制上一笔」按钮不存在').toBeDefined()
+    await copy!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.rs-receipt').exists()).toBe(false)
+
+    await saveReceipt(wrapper, '50')
+    expect(wrapper.find('.rs-receipt').element).not.toBe(first)
+    wrapper.unmount()
+  })
+
+  it('成功态按 ESC 直接关浮层（无浮层可收起时 ESC 只剩这一个语义）', async () => {
+    const wrapper = await mountSheet({}, { keypad: false })
+    await saveReceipt(wrapper)
+    expect(wrapper.emitted('close')).toBeUndefined()
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('上屏后焦点落在票面根节点（tabindex=-1），不落在「再记一笔」上', async () => {
+    // 焦点断言要求真实挂载到 document（离线 div 里的 focus() 无效）
+    const wrapper = mount(RecordSheet, { props: {}, attachTo: document.body })
+    await flushPromises()
+    await saveReceipt(wrapper)
+
+    const receipt = wrapper.find('.rs-receipt').element as HTMLElement
+    expect(receipt.getAttribute('tabindex')).toBe('-1')
+    expect(document.activeElement).toBe(receipt)
+
+    wrapper.unmount()
+    document.body.innerHTML = ''
   })
 })
