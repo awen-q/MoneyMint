@@ -23,11 +23,13 @@ import {
   isClosed,
 } from '@/core/accounts'
 import { buildSortOrders, moveItem, sortBySortOrder } from '@/core/ordering'
+import { loadAccountsWithFallback, type SourceState } from '@/core/offlineFallback'
 import { accountLabel, accountOptionLabel, indentOptionLabel, todayString } from '@/core/record'
 import { readCategoryOrder, writeCategoryOrder } from '@/core/storage'
 import { t } from '@/i18n'
 import { markDirty } from '@/stores/dataFreshness'
 import { useSessionStore } from '@/stores/session'
+import { useSyncStore } from '@/stores/sync'
 import MoneyText from '@/components/MoneyText.vue'
 import AccountEditSheet from '@/components/AccountEditSheet.vue'
 
@@ -38,6 +40,24 @@ const loading = ref(false)
 const loadError = ref('')
 const notice = ref('')
 const busyUuid = ref<string | null>(null)
+/** P1：本次列表的数据来源；只有 network 的余额可信。 */
+const source = ref<SourceState>('unavailable')
+const balancesTrusted = ref(false)
+
+/**
+ * 内联来源提示（不是整页横幅：全局 offline.banner 已经有一份）。
+ * - cache_local：IDB 身份/树可用，但余额不可信；
+ * - stale：在线刷新失败，沿用内存旧快照。
+ */
+const sourceNotice = computed(() => {
+  if (source.value === 'cache_local') {
+    return t('offline.localOnly')
+  }
+  if (source.value === 'stale') {
+    return t('common.staleNotice')
+  }
+  return ''
+})
 
 const dragIndex = ref<number | null>(null)
 const dragGroup = ref('')
@@ -111,6 +131,10 @@ const groups = computed(() =>
 )
 
 function balanceText(account: AccountView): string {
+  // 本地快照的 balances={} 会被 balanceOf 误读成 0.00；非网络来源一律不显示金额。
+  if (!balancesTrusted.value) {
+    return '—'
+  }
   return balanceOf(account, session.defaultCommodity)
 }
 
@@ -118,6 +142,9 @@ function balanceText(account: AccountView): string {
 function rowSubtotalText(row: {
   subtotal: Record<string, string>
 }): string {
+  if (!balancesTrusted.value) {
+    return '—'
+  }
   const value = row.subtotal[session.defaultCommodity]
   return value === undefined ? '0.00' : value
 }
@@ -223,8 +250,12 @@ async function onDrop(groupType: string, index: number): Promise<void> {
   }
 }
 
-/** 0.6.0 S2：新建分类的可选上级（未关闭的 Expenses / Income 账户）。 */
-const newParentId = ref<number | null>(null)
+/**
+ * 新建分类的可选上级 uuid（未关闭的 Expenses / Income 账户）。
+ * P1：本地快照的 id 是 syntheticId(uuid) 合成负数，绝不能当父级 id 使用，
+ * 因此下拉的选中态与写请求的 parent_uuid 全链路走 uuid。
+ */
+const newParentUuid = ref<string | null>(null)
 
 const parentOptions = computed(() =>
   accounts.value.filter(
@@ -258,20 +289,15 @@ function onNewTypeChange(event: Event): void {
 
 function onNewParentChange(event: Event): void {
   const raw = (event.target as HTMLSelectElement).value
-  if (raw === '' || !/^\d+$/.test(raw)) {
-    newParentId.value = null
-    return
-  }
-  const id = Number(raw)
-  newParentId.value = Number.isSafeInteger(id) && id > 0 ? id : null
+  newParentUuid.value = raw === '' ? null : raw
 }
 
 function resolveNewParent(): AccountView | null {
-  if (newParentId.value === null) {
+  if (newParentUuid.value === null) {
     return null
   }
   for (const account of accounts.value) {
-    if (account.id === newParentId.value) {
+    if (account.uuid === newParentUuid.value) {
       return account
     }
   }
@@ -372,7 +398,7 @@ async function createCategory(): Promise<void> {
       parent_uuid: parent !== null ? parent.uuid : '',
     })
     newName.value = ''
-    newParentId.value = null
+    newParentUuid.value = null
     customAscii.value = ''
     notice.value = t('categories.noticeCreated', { name: label })
     markDirty('local-write')
@@ -422,18 +448,35 @@ async function confirmDelete(): Promise<void> {
   }
 }
 
+/**
+ * P1 离线读兜底：网络 → IDB 镜像 → 内存旧快照（SWR）。
+ *
+ * - network：真实列表 + 真实余额；
+ * - cache_local / stale：身份/树/uuid 父级可用，余额显示「—」，内联来源说明；
+ * - unavailable：没有任何可展示数据，写 loadError 走可重试失败态（不是空态）。
+ * loadAccountsWithFallback 自身吞掉所有异常，这里不需要再 catch。
+ */
 async function load(): Promise<void> {
   loading.value = true
   loadError.value = ''
   try {
-    const res = await accountApi.list({ includeClosed: true })
-    accounts.value = Array.isArray(res.accounts) ? res.accounts : []
+    const result = await loadAccountsWithFallback(
+      () => accountApi.list({ includeClosed: true }).then((res) => res.accounts),
+      () => useSyncStore().getCachedAccounts(),
+      () => accounts.value,
+      () => session.isOffline,
+    )
+    accounts.value = result.accounts
+    source.value = result.state
+    balancesTrusted.value = result.balancesTrusted
+    if (result.state === 'unavailable') {
+      loadError.value = t('categories.errLoad')
+    }
     // §14.5 #2：恢复本地持久化的拖拽顺序（按账本命名空间）。
+    // 离线退回 IDB 时同样要恢复：uuid 草稿与本地快照身份同源。
     if (session.ledgerId !== null) {
       Object.assign(dragOrders, readCategoryOrder(session.ledgerId))
     }
-  } catch (err) {
-    loadError.value = err instanceof ApiError ? err.message : t('categories.errLoad')
   } finally {
     loading.value = false
   }
@@ -477,7 +520,7 @@ onMounted(() => {
           <select
             class="fb-input cats__type"
             :value="newType"
-            :disabled="newParentId !== null"
+            :disabled="newParentUuid !== null"
             @change="onNewTypeChange"
           >
             <option value="Expenses">{{ t('categories.typeExpenses') }}</option>
@@ -485,12 +528,12 @@ onMounted(() => {
           </select>
           <select
             class="fb-input cats__type"
-            :value="newParentId === null ? '' : String(newParentId)"
+            :value="newParentUuid ?? ''"
             @change="onNewParentChange"
           >
             <option value="">{{ noParentOptionText }}</option>
             <!-- 单行排版：避免 Vue 模板空白 condense 产生前导空格，干扰缩进前缀断言 -->
-            <option v-for="opt in parentOptionsFlat" :key="opt.account.id" :value="String(opt.account.id)">{{ indentOptionLabel(accountOptionLabel(opt.account), opt.depth) }}</option>
+            <option v-for="opt in parentOptionsFlat" :key="opt.account.uuid" :value="opt.account.uuid">{{ indentOptionLabel(accountOptionLabel(opt.account), opt.depth) }}</option>
           </select>
           <input
             class="fb-input cats__name"
@@ -515,6 +558,9 @@ onMounted(() => {
         <p v-if="session.isOwner" class="cats__hint">{{ asciiRuleHint }}</p>
         <p v-if="session.isOwner && customAsciiHint" class="cats__hint cats__hint--warn" role="status">{{ customAsciiHint }}</p>
       </div>
+
+      <!-- P1：仅内联说明数据来源；整页离线横幅由全局 offline.banner 负责。 -->
+      <p v-if="sourceNotice" class="cats__hint cats__hint--warn cats__source-notice" role="status">{{ sourceNotice }}</p>
 
       <div v-for="group in groups" :key="group.type" class="fb-card cats__card">
         <h3>{{ t('categories.groupHeading', { label: group.label, n: String(group.rows.length) }) }}</h3>

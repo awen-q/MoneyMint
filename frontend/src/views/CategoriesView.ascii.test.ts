@@ -117,7 +117,7 @@ describe('分类页科目代码分层校验：二级 / 三级同值不同判', (
   it('三级填「公共交通」→ 零警告 + asciiRuleL3 小字（防回归核心用例）', async () => {
     const wrapper = await mountView()
     // 上级下拉是第 2 个 select（第 1 个是类型）。
-    await wrapper.findAll('select')[1].setValue(String(PARENT_L2.id))
+    await wrapper.findAll('select')[1].setValue(PARENT_L2.uuid)
     await flushPromises()
     await typeAscii(wrapper, '公共交通')
     expect(warningText(wrapper)).toBe('')
@@ -136,7 +136,7 @@ describe('分类页科目代码分层校验：二级 / 三级同值不同判', (
 
   it('三级填「早饭」（中文）→ 零警告', async () => {
     const wrapper = await mountView()
-    await wrapper.findAll('select')[1].setValue(String(PARENT_L2.id))
+    await wrapper.findAll('select')[1].setValue(PARENT_L2.uuid)
     await typeAscii(wrapper, '早饭')
     expect(warningText(wrapper)).toBe('')
     expect(wrapper.text()).toContain(MSG.ruleL3)
@@ -154,7 +154,7 @@ describe('分类页冒号 / 空格规则', () => {
 
   it.each(['Expenses:Food', 'Foo Bar'])('三级填 %s → asciiColonSpace 警告', async (value) => {
     const wrapper = await mountView()
-    await wrapper.findAll('select')[1].setValue(String(PARENT_L2.id))
+    await wrapper.findAll('select')[1].setValue(PARENT_L2.uuid)
     await typeAscii(wrapper, value)
     expect(warningText(wrapper)).toBe(MSG.colon)
     wrapper.unmount()
@@ -168,7 +168,7 @@ describe('分类页父级切换的响应式行为', () => {
     expect(warningText(wrapper)).toBe(MSG.upper)
     expect(wrapper.text()).toContain(MSG.ruleL2)
 
-    await wrapper.findAll('select')[1].setValue(String(PARENT_L2.id))
+    await wrapper.findAll('select')[1].setValue(PARENT_L2.uuid)
     await flushPromises()
     expect(warningText(wrapper)).toBe('')
     expect(wrapper.text()).toContain(MSG.ruleL3)

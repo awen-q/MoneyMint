@@ -112,7 +112,7 @@ describe('分类页新建传 parent_uuid（AC-2.5）', () => {
     await flushPromises()
     const selects = wrapper.findAll('select')
     // 第一个是类型，第二个是上级分类。
-    await selects[1].setValue('1')
+    await selects[1].setValue(FOOD.uuid)
     await submitNew(wrapper, '零食')
 
     const body = h.create.mock.calls[0][0] as {
@@ -153,7 +153,7 @@ describe('P0 可选 ASCII 英文账号（分类页，owner 可见）', () => {
   it('有上级填 Drinks：落库 name = <父名>:Drinks', async () => {
     const wrapper = mount(CategoriesView)
     await flushPromises()
-    await wrapper.findAll('select')[1].setValue('1')
+    await wrapper.findAll('select')[1].setValue(FOOD.uuid)
     await submitAscii(wrapper, '饮品', 'Drinks')
     expect((h.create.mock.calls[0][0] as { name: string }).name).toBe('Expenses:Food:Drinks')
     wrapper.unmount()
