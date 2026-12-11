@@ -136,9 +136,9 @@ jobs:
         env:
           # 两个下限都必填：用例下限防「静默少收集」，文件下限防「删一个文件」。
           # 只增不减；每次加测试后按实测值上调（验收时统一抬）。
-          # 当前实测：199 文件 / 2045 用例（问一问 nlq P0 Round 2：结果浮层 / 入口恢复 / 意图差异）
-          TEST_FLOOR: '2045'       # 有效用例数（已扣除 skip/todo）；下限 == 实测值时，少一条即红
-          TEST_FILE_FLOOR: '199'   # 测试文件数；用例下限对「删一个文件」几乎无感，靠这条兜
+          # 当前实测：192 文件 / 2061 用例（2026-12-11 合并 7 组同主体测试文件：用例数不变，文件数 200→192）
+          TEST_FLOOR: '2061'       # 有效用例数（已扣除 skip/todo）；下限 == 实测值时，少一条即红
+          TEST_FILE_FLOOR: '192'   # 测试文件数；用例下限对「删一个文件」几乎无感，靠这条兜
         run: |
           npx vitest run --reporter=default --reporter=json --outputFile=vitest-report.json
           node ../scripts/check-test-floor.mjs vitest-report.json "$TEST_FLOOR" "$TEST_FILE_FLOOR"

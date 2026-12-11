@@ -5,10 +5,12 @@
  * - 三段结构：10 个管理项 + 刷新页面 + 修改密码 + 退出登录，段间有分隔（3 个 section）；
  * - **不放「记一笔」**（D-4：FAB 是唯一记账入口）；
  * - 四类事件：select(item) / refresh / changePassword / logout，行高满足 44px。
+ *
+ * 原 MoreSheet.refresh.test.ts，2026-12-11 合并（用例逐条搬运，断言零改动）。
  */
-import { mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MoreSheet from './MoreSheet.vue'
 
 beforeEach(() => {
@@ -85,4 +87,35 @@ describe('MoreSheet：事件', () => {
     await wrapper.find('.ss-close').trigger('click')
     expect(wrapper.emitted('close')).toHaveLength(1)
   })
+})
+
+describe('MoreSheet.refresh.test.ts（2026-12-11 合并）', () => {
+afterEach(() => {
+  vi.unstubAllGlobals()
+  document.body.innerHTML = ''
+})
+
+describe('MoreSheet 手动刷新入口', () => {
+  it('渲染「刷新页面」且点击只 emit refresh', async () => {
+    // SelectSheet 关闭时会精确还原 scrollY；jsdom 未实现 scrollTo。
+    vi.stubGlobal('scrollTo', vi.fn())
+    window.scrollTo = vi.fn()
+    const wrapper = mount(MoreSheet, {
+      props: { open: true },
+      attachTo: document.body,
+    })
+
+    expect(wrapper.text()).toContain('刷新页面')
+    const row = wrapper.findAll('button').find((button) => button.text().includes('刷新页面'))
+    expect(row).toBeDefined()
+    await row?.trigger('click')
+
+    expect(wrapper.emitted('refresh')).toHaveLength(1)
+    expect(wrapper.emitted('select')).toBeUndefined()
+    expect(wrapper.emitted('changePassword')).toBeUndefined()
+    expect(wrapper.emitted('logout')).toBeUndefined()
+
+    wrapper.unmount()
+  })
+})
 })

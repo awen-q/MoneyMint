@@ -5,16 +5,21 @@
  * 覆盖：正常读写（含白名单裁剪）、倒序排序、TTL 过期与边界、脏行逐行丢弃、
  * 整份结构不合法清键、超过 400 行截断、配额异常不抛错、按账本隔离。
  * storage 用真实实现（jsdom localStorage），异常场景用 spy 注入。
+ *
+ * 原 txnWindowCache.qa.test.ts，2026-12-11 合并（用例逐条搬运，断言零改动）。 *
+ * 原 txnWindowCache.prune.qa2.test.ts，2026-12-11 合并（用例逐条搬运，断言零改动）。
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TransactionView } from '@/api/types'
 import { keysWithPrefix } from '@/core/storage'
 import {
+  MAX_CACHED_LEDGERS,
   MAX_CACHED_ROWS,
   TXN_WINDOW_TTL_MS,
   clearAllTxnWindowCaches,
   clearTxnWindowCache,
+  pruneTxnWindowCaches,
   readTxnWindowCache,
   txnWindowKey,
   writeTxnWindowCache,
@@ -431,4 +436,245 @@ describe('pruneTxnWindowCaches：过期清理与账本数上限', () => {
     expect(readTxnWindowCache(4)).not.toBeNull()
     expect(keysWithPrefix('fambean.txn_window.')).toHaveLength(3)
   })
+})
+
+describe('txnWindowCache.qa.test.ts（2026-12-11 合并）', () => {
+function makeTxn(overrides: Partial<TransactionView> = {}): TransactionView {
+  const base: TransactionView = {
+    id: 1,
+    uuid: 'txn-1',
+    date: '2026-03-15',
+    flag: '*',
+    description: '午餐',
+    created_by_name: '阿文',
+    tags: [],
+    postings: [{ account_id: 11, account: 'Cash', commodity: 'CNY', amount: '-32.00' }],
+  }
+  return { ...base, ...overrides }
+}
+
+function seedRaw(ledgerId: number, payload: unknown): void {
+  localStorage.setItem(txnWindowKey(ledgerId), JSON.stringify(payload))
+}
+
+beforeEach(() => {
+  localStorage.clear()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+describe('攻击 1：设备时钟回拨 → 缓存永不失效', () => {
+  it('savedAt 在未来 80 年时，真实时间过去 4 年仍被当有效（已超出 7 天 TTL 200 倍）', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 2, 10, 12, 0, 0))
+    // 模拟「用户把系统时间调到 2099 年，此时写下一份缓存，再把时间调回来」。
+    seedRaw(7, {
+      month: '2026-03',
+      savedAt: new Date(2099, 0, 1).getTime(),
+      txns: [makeTxn()],
+    })
+
+    // 真实时间推进 4 年（TTL 只有 7 天）。
+    vi.setSystemTime(new Date(2030, 0, 1, 12, 0, 0))
+
+    const cached = readTxnWindowCache(7)
+    // 现状：仍命中，且 savedAt 是「未来」值，读侧没有任何「未来时间不可信」的判定。
+    expect(cached).not.toBeNull()
+    expect(cached?.savedAt as number).toBeGreaterThan(Date.now())
+    // 反证：只把 savedAt 换成「4 年前」同样的数据就会被 TTL 拒绝并清键。
+    seedRaw(8, {
+      month: '2026-03',
+      savedAt: Date.now() - TXN_WINDOW_TTL_MS - 1,
+      txns: [makeTxn()],
+    })
+    expect(readTxnWindowCache(8)).toBeNull()
+  })
+
+  it('对照：savedAt 恰好 = now + TTL 也被接受（未来方向的容差无上界）', () => {
+    const savedAt = Date.now() + TXN_WINDOW_TTL_MS
+    seedRaw(7, { month: '2026-03', savedAt, txns: [makeTxn()] })
+
+    expect(readTxnWindowCache(7)).not.toBeNull()
+  })
+})
+
+describe('攻击 2：配额耗尽（setItem 抛 QuotaExceededError）', () => {
+  it('写入失败后旧缓存原封不动，读回仍是旧行（新数据静默丢失）', () => {
+    // 先成功写一份「旧的」当月快照。
+    writeTxnWindowCache(7, '2026-03', [makeTxn({ id: 1, uuid: 'old-row' })])
+    const before = localStorage.getItem(txnWindowKey(7))
+    expect(before).not.toBeNull()
+
+    // 配额耗尽：本次写入必须静默失败（缓存层不抛）。
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota exceeded', 'QuotaExceededError')
+    })
+    expect(() =>
+      writeTxnWindowCache(7, '2026-03', [makeTxn({ id: 2, uuid: 'new-row' })]),
+    ).not.toThrow()
+    vi.restoreAllMocks()
+
+    // 旧值还在（setItem 失败不会破坏既有键），读回是旧行而不是新行。
+    expect(localStorage.getItem(txnWindowKey(7))).toBe(before)
+    expect(readTxnWindowCache(7)?.txns.map((row) => row.uuid)).toEqual(['old-row'])
+  })
+
+  it('但「跨月旧缓存」不会被误当成当月：month 字段不匹配时读侧就该拒（本层无 month 入参，由 restoreFromCache 守卫）', () => {
+    // 本层只按 ledgerId 取，返回 month 供上层比对；这里证明返回的 month 是
+    // 旧月份本身（不会因为「是唯一一份缓存」而被改写成当前月份）。
+    writeTxnWindowCache(7, '2026-02', [makeTxn({ date: '2026-02-10' })])
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota exceeded', 'QuotaExceededError')
+    })
+    writeTxnWindowCache(7, '2026-03', [makeTxn({ date: '2026-03-10' })])
+    vi.restoreAllMocks()
+
+    const cached = readTxnWindowCache(7)
+    expect(cached?.month).toBe('2026-02')
+    // 上层 restoreFromCache 会拿 cached.month !== prefix 直接拒绝，故不会「显示错月」。
+    expect(cached?.month).not.toBe('2026-03')
+  })
+})
+
+describe('运维面事实：单账本清理不动其他账本', () => {
+  it('clearTxnWindowCache 只清单个账本（全清走 clearAllTxnWindowCaches，由 session 登出调用）', () => {
+    writeTxnWindowCache(7, '2026-03', [makeTxn({ uuid: 'seven' })])
+    writeTxnWindowCache(8, '2026-03', [makeTxn({ uuid: 'eight' })])
+    writeTxnWindowCache(9, '2026-03', [makeTxn({ uuid: 'nine' })])
+
+    clearTxnWindowCache(7)
+
+    // 单账本清理的语义就是「只动这一个」；登出时走 clearAllTxnWindowCaches()
+    // （session.markGuest 调用，按前缀一次清全部账本），写入侧另有
+    // pruneTxnWindowCaches() 做过期 + 账本数上限的惰性回收。
+    expect(readTxnWindowCache(8)).not.toBeNull()
+    expect(readTxnWindowCache(9)).not.toBeNull()
+    const keys: string[] = []
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i)
+      if (key !== null && key.indexOf('fambean.txn_window.') === 0) {
+        keys.push(key)
+      }
+    }
+    expect(keys.sort()).toEqual(['fambean.txn_window.8', 'fambean.txn_window.9'])
+  })
+})
+})
+
+describe('txnWindowCache.prune.qa2.test.ts（2026-12-11 合并）', () => {
+function makeTxn(id: number, date: string): TransactionView {
+  return {
+    id,
+    uuid: `txn-${id}`,
+    date,
+    flag: '*',
+    description: `第${id}行`,
+    created_by_name: '阿文',
+    postings: [{ account_id: 1, account: 'Assets:Bank', commodity: 'CNY', amount: '-1.00' }],
+  }
+}
+
+function windowKeys(): string[] {
+  const out: string[] = []
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i)
+    if (key !== null && key.startsWith('fambean.txn_window.')) {
+      out.push(key)
+    }
+  }
+  return out.sort()
+}
+
+beforeEach(() => {
+  localStorage.clear()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('回收：只留最近 N 个账本', () => {
+  it('写第 4 个账本 → 最旧的被踢，刚写的仍在（不自杀）', () => {
+    vi.useFakeTimers()
+    // 每个账本写在不同时刻（真实场景：切账本至少隔一次导航）。
+    for (const ledgerId of [7, 8, 9, 10]) {
+      vi.setSystemTime(Date.now() + 1000)
+      writeTxnWindowCache(ledgerId, '2026-03', [makeTxn(ledgerId, '2026-03-05')])
+    }
+
+    expect(MAX_CACHED_LEDGERS).toBe(3)
+    // 注意：windowKeys() 是字典序（'.10' 排在 '.8' 前），这里比集合而不是比顺序。
+    expect(windowKeys().sort()).toEqual(
+      [txnWindowKey(10), txnWindowKey(8), txnWindowKey(9)].sort(),
+    )
+    // 刚写的那份必须完整可读（受保护键不被 savedAt 打平误删）。
+    expect(readTxnWindowCache(10)?.txns.map((row) => row.id)).toEqual([10])
+    // 被踢的账本如实「无缓存」，不会读到别人的数据。
+    expect(readTxnWindowCache(7)).toBeNull()
+  })
+
+  it('坏 JSON / 缺 savedAt 的键在回收时被清掉（脏数据不占配额）', () => {
+    localStorage.setItem(txnWindowKey(7), '{not json')
+    localStorage.setItem(txnWindowKey(8), JSON.stringify({ month: '2026-03' }))
+    writeTxnWindowCache(9, '2026-03', [makeTxn(9, '2026-03-05')])
+
+    // 写入触发的回收已经跑过一轮。
+    expect(localStorage.getItem(txnWindowKey(7))).toBeNull()
+    expect(localStorage.getItem(txnWindowKey(8))).toBeNull()
+    expect(readTxnWindowCache(9)).not.toBeNull()
+  })
+
+  it('过期键（>7 天）在回收时被清掉', () => {
+    localStorage.setItem(
+      txnWindowKey(7),
+      JSON.stringify({
+        month: '2026-03',
+        savedAt: Date.now() - TXN_WINDOW_TTL_MS - 1,
+        txns: [],
+      }),
+    )
+    writeTxnWindowCache(8, '2026-03', [makeTxn(8, '2026-03-05')])
+
+    expect(localStorage.getItem(txnWindowKey(7))).toBeNull()
+  })
+
+  it('空 storage / 无匹配键：prune 是幂等 noop，不抛', () => {
+    expect(() => pruneTxnWindowCaches()).not.toThrow()
+    writeTxnWindowCache(7, '2026-03', [makeTxn(7, '2026-03-05')])
+    expect(() => pruneTxnWindowCaches(txnWindowKey(7))).not.toThrow()
+    expect(windowKeys()).toEqual([txnWindowKey(7)])
+  })
+})
+
+describe('攻击：未来时间戳的键永久霸占槽位', () => {
+  it('时钟跳到 2099 写下的键，10 年后仍占着 3 个槽之一（从不被判过期）', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 2, 10, 12, 0, 0))
+    // 模拟时钟异常期写下的键。
+    localStorage.setItem(
+      txnWindowKey(7),
+      JSON.stringify({
+        month: '2026-03',
+        savedAt: new Date(2099, 0, 1).getTime(),
+        txns: [makeTxn(7, '2026-03-05')],
+      }),
+    )
+
+    // 十年后连续使用 4 个账本：那个未来键从不被判过期，稳定占一个槽位。
+    vi.setSystemTime(new Date(2036, 0, 1))
+    for (const ledgerId of [8, 9, 10]) {
+      vi.setSystemTime(Date.now() + 1000)
+      writeTxnWindowCache(ledgerId, '2026-03', [makeTxn(ledgerId, '2026-03-05')])
+    }
+
+    // 事实：未来键仍在（占 1/3 槽位），实际只保住了 2 个真实账本。
+    expect(localStorage.getItem(txnWindowKey(7))).not.toBeNull()
+    expect(readTxnWindowCache(8)).toBeNull() // 最早的真实账本被挤掉
+    expect(readTxnWindowCache(9)).not.toBeNull()
+    expect(readTxnWindowCache(10)).not.toBeNull()
+  })
+})
 })
