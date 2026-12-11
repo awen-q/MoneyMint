@@ -66,3 +66,6 @@ Thumbs.db
 # 构建期生成的 dist 新鲜度元数据：含 generatedAt 时间戳，每次 build 都变，
 # 由 prebuild（scripts/generate-en-dict.mjs）生成；en.json 是确定性产物，随源码入库。
 frontend/public/i18n/build-meta.json
+
+# 运行时日志
+logs/
