@@ -2,7 +2,8 @@
 /**
  * C-01 记一笔（最终稿：H5 全屏暖纸账本 + Beancount 双录）
  *
- * - 形态：CSS 断点决定 <900 全屏 H5 / >=900 主区居中 460px 弹窗；JS 仅同步 --vvh。
+ * - 形态：CSS 断点决定 <900 全屏 H5 / >=900 主区居中 460px 弹窗；
+ *   JS 仅同步 --vvh（可视高度）与 --vvh-offset（iOS 键盘顶起的可视区上移量）。
  * - 视觉：暖纸色板只在本浮层 / 小票作用域生效（tokens.css），不做全站换肤。
  * - 账户：真实数据源 accountApi.list() 的 AccountView；name 是 ASCII 导出名，
  *   display_name 是中文展示名；零硬编码示例账户。
@@ -2065,11 +2066,19 @@ function close(): void {
  * - 简化态金额 / 描述输入带 inp-text；
  * - 高级态金额框在子组件 AdvancedPostings 内，只有 data-rf="amt"（无 inp-text）。
  *
+ * iOS 14.8 补漏：任何能唤起系统键盘 / 原生 picker 的控件都要进 kbd-open 态，
+ * 否则 --vvh 收缩了而安卓兜底 height:auto 仍开着，键盘会盖住保存按钮。
+ * 漏网清单：日期原生 picker、flag / 分类 / 资金 / 转账 select、表达式金额框、
+ * 高级行契约 select（Tab 可聚焦）与高级浮层搜索框。
+ *
  * focusin / focusout 挂在 document 上冒泡，能捕获子组件输入框；进出场判定与自定义键盘
  * 反向互斥共用本常量，避免任一处漏改导致 body.kbd-open 与 --vvh 脱节
  * （系统键盘缩了 panel，压缩样式却没启用）。
  */
-const SYSTEM_KEYBOARD_TARGET = "input.inp-text, textarea.inp-text, input[data-rf='amt']"
+const SYSTEM_KEYBOARD_TARGET =
+  "input.inp-text, textarea.inp-text, input[data-rf='amt'], " +
+  "input[type='date'], select.inp-text, select.rs-select, input.amt-expr, " +
+  "select[data-rf='acc'], select[data-rf='cur'], input.adv-search"
 
 /**
  * 高级行内键盘展开时，行金额框归自定义键盘管：
@@ -2085,6 +2094,13 @@ function syncVv(): void {
   const next = `${Math.round(height)}px`
   vvh.value = next
   document.documentElement.style.setProperty('--vvh', next)
+  // iOS 软键盘弹出时，可视区整体相对 layout viewport 下移 offsetTop（>0），
+  // 而 fixed 的 .rs-mask / .rs-panel 仍锚在 layout viewport 顶部 —— 只缩高度
+  // 会让面板上半截被推到可视区之外，保存按钮也跟着出界。这里把位移量写进 CSS
+  // 变量，由 .rs-panel 用 translateY 等量下移，使其上沿贴合可视区顶部。
+  const rawOffset = viewport !== null && viewport !== undefined ? viewport.offsetTop : 0
+  const offsetTop = Number.isFinite(rawOffset) ? rawOffset : 0
+  document.documentElement.style.setProperty('--vvh-offset', `${Math.round(offsetTop)}px`)
 }
 
 function onFocusIn(event: Event): void {
@@ -2148,6 +2164,9 @@ onMounted(() => {
   window.addEventListener('resize', syncVv)
   if (window.visualViewport !== undefined && window.visualViewport !== null) {
     window.visualViewport.addEventListener('resize', syncVv)
+    // iOS 键盘弹出往往先触发 visualViewport 的 scroll（offsetTop 变化）再触发 resize，
+    // 只听 resize 会漏掉第一次位移，面板会先被顶出可视区一帧甚至一直不回正。
+    window.visualViewport.addEventListener('scroll', syncVv)
   }
   document.addEventListener('focusin', onFocusIn)
   document.addEventListener('focusout', onFocusOut)
@@ -2158,12 +2177,14 @@ onUnmounted(() => {
   window.removeEventListener('resize', syncVv)
   if (window.visualViewport !== undefined && window.visualViewport !== null) {
     window.visualViewport.removeEventListener('resize', syncVv)
+    window.visualViewport.removeEventListener('scroll', syncVv)
   }
   document.removeEventListener('focusin', onFocusIn)
   document.removeEventListener('focusout', onFocusOut)
   document.removeEventListener('keydown', onGlobalKeydown)
   document.body.classList.remove('kbd-open')
   document.documentElement.style.removeProperty('--vvh')
+  document.documentElement.style.removeProperty('--vvh-offset')
   kbdOpen.value = false
   restoreOpenerFocus()
 })
@@ -2266,12 +2287,16 @@ watch(
         </div>
       </div>
 
-      <ReceiptShareSheet
-        v-if="shareOpen && shareData !== null"
-        :data="shareData"
-        :details="shareDetails"
-        @close="shareOpen = false"
-      />
+      <!-- 分享浮层根元素 .shr 是 inset:0 的 fixed 全屏层；panel 为补偿 iOS 键盘
+           offsetTop 带 transform，会成为 fixed 后代的包含块并裁剪它，故照
+           AdvancedPostings 行浮层的既有口径 Teleport 到 body 锚 viewport。 -->
+      <Teleport v-if="shareOpen && shareData !== null" to="body">
+        <ReceiptShareSheet
+          :data="shareData"
+          :details="shareDetails"
+          @close="shareOpen = false"
+        />
+      </Teleport>
 
       <!-- 成功态只渲染票面与操作按钮：表单分支必须排除 showSuccess，
            否则整张表单（Tabs / 金额舞台 / 高级双录 / dock）会排在票面下方，
@@ -2928,6 +2953,14 @@ watch(
   width: 100%;
   height: 100vh;
   height: var(--vvh, 100vh);
+  /* iOS 键盘：--vvh-offset 是可视区相对 layout viewport 的下移量（offsetTop > 0），
+     面板按同量下移才能与可视区重合；取负号反而会把它推得更远。
+     施加在 panel 而非 mask 上：mask 一旦 transform，portal 宿主中的 fixed 浮层
+     会改以 mask 为包含块，PC 锚定坐标（getBoundingClientRect）也随之错位；
+     panel 内唯一 fixed 后代（分享浮层 .shr）已 Teleport 到 body，不受本包含块影响；
+     位移不触碰浮层层级，宿主 z-index:70 仍盖过面板内 z-index:1。
+     offsetTop=0（安卓 / 键盘未弹）时位移为 0，视觉与层叠均无变化。 */
+  transform: translateY(var(--vvh-offset, 0px));
   overflow: hidden;
   padding-top: var(--safe-t);
   padding-bottom: var(--safe-b);

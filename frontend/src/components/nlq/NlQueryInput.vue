@@ -85,7 +85,8 @@ function submit(): void {
   background: var(--fb-card);
   color: var(--fb-ink);
   font-family: inherit;
-  font-size: 13px;
+  /* iOS 聚焦缩放：真实输入框字号必须 >= 16px，否则 Safari 会自动放大整页。 */
+  font-size: 16px;
 }
 
 .nlq-input__field:focus-visible {

@@ -241,6 +241,7 @@ function backToLogin(): void {
 .rs__table th { color: var(--fb-sub); font-weight: 600; font-size: 11px; }
 .rs__warnings { margin: 0 0 10px; padding-left: 18px; font-size: 11px; color: var(--fb-sub); line-height: 1.8; }
 .rs__confirm { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-top: 6px; flex-wrap: wrap; }
-.rs__input { padding: 6px 8px; border: 1px solid var(--fb-line); border-radius: var(--fb-radius-input); font-size: 12px; width: 140px; }
+/* iOS 聚焦缩放：确认词输入框字号必须 >= 16px，否则聚焦即整页放大。 */
+.rs__input { padding: 6px 8px; border: 1px solid var(--fb-line); border-radius: var(--fb-radius-input); font-size: 16px; width: 140px; }
 .rs__must { margin: 10px 0 0; padding: 8px 12px; border-radius: var(--fb-radius-input); font-size: 12px; background: var(--fb-warn-soft); color: var(--fb-warn-ink); font-weight: 600; }
 </style>
