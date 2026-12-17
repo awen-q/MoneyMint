@@ -55,6 +55,21 @@ function setWidth(width: number): void {
   Object.defineProperty(window, 'innerWidth', { value: width, configurable: true })
 }
 
+/** F14：新断点口径用 matchMedia 模拟，旧 isPcForm 仍读 innerWidth，两套并存。 */
+function setPcInputWidth(width: number): void {
+  setWidth(width)
+  ;(window as unknown as { matchMedia: unknown }).matchMedia = vi.fn((query: string) => ({
+    matches: query === '(min-width:900px)' ? width >= 900 : false,
+    media: query,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    onchange: null,
+    dispatchEvent: vi.fn(() => true),
+  }))
+}
+
 async function mountAdvanced(attach = false): Promise<VueWrapper> {
   const wrapper = mount(RecordSheet, attach ? { attachTo: document.body } : {})
   await flushPromises()
@@ -84,6 +99,7 @@ beforeEach(() => {
 
 afterEach(() => {
   document.body.classList.remove('kbd-open')
+  ;(window as unknown as { matchMedia: unknown }).matchMedia = undefined
   document.querySelectorAll('.adv-popover-mask').forEach((element) => element.remove())
 })
 
@@ -231,6 +247,21 @@ describe('§12-1 PC / §1：物理键盘直输与 portal 承载', () => {
     await flushPromises()
     expect(document.body.querySelector('.adv-popover')).toBeNull()
     expect(wrapper.findAll('.rs-adv-row')[0].text()).toContain('期初余额')
+    wrapper.unmount()
+  })
+
+  it('F14：isPcInput 保险位让 PC 高级行内键盘不被置真；旧 isPcForm 口径并存', async () => {
+    setPcInputWidth(1200)
+    const wrapper = await mountAdvanced()
+    await wrapper.findAll('.rs-adv-row')[0].find('[data-rf="amt"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.js-adv-keypad').exists()).toBe(false)
+    expect(wrapper.findAll('.rs-keyboard')).toHaveLength(0)
+
+    const source = readFileSync(resolve(process.cwd(), 'src/components/RecordSheet.vue'), 'utf8')
+    expect(source).toMatch(/function isPcForm\(\): boolean/)
+    expect(source).toContain('window.innerWidth >= 900')
+    expect(source).toContain('isPcForm() || isPcInput.value || isEditing.value')
     wrapper.unmount()
   })
 

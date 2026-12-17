@@ -55,7 +55,7 @@ import {
 import { catIcon, recordFundAccounts } from '@/core/accounts'
 import { buildBeanSnippet } from '@/core/bean'
 import { PRIVACY_MASK } from '@/core/privacy'
-import { clearDraft, readDefaultAccounts, readDraft, setDefaultAccount, writeDraft, type DefaultAccountKind } from '@/core/storage'
+import { clearDraft, readDefaultAccounts, readDraft, setDefaultAccount, writeDraft, type DefaultAccountKind, type DefaultAccountMap } from '@/core/storage'
 import { isSyntheticId, localToAccountView } from '@/core/sync/accountAdapter'
 import type { LocalAccount } from '@/core/sync/models'
 import { t } from '@/i18n'
@@ -151,6 +151,24 @@ const dateError = ref('')
 /** 日期浮层日历当前月份 `YYYY-MM`。 */
 const calendarMonth = ref('')
 
+/**
+ * 输入形态断点（S1）：只由容器 variant 与 matchMedia 决定，绝不读 window.innerWidth。
+ * jsdom / 老 WebView 无 matchMedia 时按移动端处理，保留自绘键盘与既有测试口径；
+ * 高级态的 isPcForm() 是另一套独立口径，二者互不影响。
+ */
+const isPcInput = computed<boolean>(() => {
+  if (props.variant === 'dialog') {
+    return true
+  }
+  if (props.variant === 'sheet' || props.variant === 'fullscreen') {
+    return false
+  }
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false
+  }
+  return window.matchMedia('(min-width:900px)').matches
+})
+
 /** 保存成功后的票面快照（与表单解耦，复制/再记不影响展示）。 */
 interface ReceiptSnapshot {
   stamp: string
@@ -215,7 +233,7 @@ watch(showSuccess, (visible) => {
 
 /**
  * 关闭后把焦点还给「打开记账浮层的那个按钮」。
- * 触发器已不在文档（被重渲染 / 切路由）时退回移动端中央 FAB，绝不把焦点丢给 body。
+ * 触发器已不在文档（被重渲染 / 切路由）时按 P0 口径回退 document.body。
  */
 function restoreOpenerFocus(): void {
   const target = sheetOpenerEl
@@ -224,9 +242,8 @@ function restoreOpenerFocus(): void {
     target.focus()
     return
   }
-  const fab = document.querySelector<HTMLElement>('.tb__fab')
-  if (fab !== null) {
-    fab.focus()
+  if (typeof document.body.focus === 'function') {
+    document.body.focus()
   }
 }
 
@@ -789,6 +806,74 @@ const dateChipLabel = computed(() => {
 })
 const fundChipLabel = computed(() => accountNameOf(form.fundAccountId ?? -1))
 const flagChipLabel = computed(() => (form.flag === '!' ? t('record.flagPendingShort') : t('record.flagDone')))
+
+/**
+ * 移动端上下文条守门（M5）：仅简化态 + 支出/收入 + 自绘键盘展开时出现。
+ * 转账 tab、高级态、键盘收起一律不渲染；编辑态若回到简化 + 键盘展开则保留。
+ */
+const showContextBar = computed(
+  () => !isPcInput.value && !advancedMode.value && form.kind !== 'transfer' && keypadOpen.value,
+)
+
+/**
+ * 测试替身常只 mock storage 的部分导出：Vitest 对未导出名的读取会直接抛错，
+ * 这里统一兜成空记忆，确保新增 context bar 不改变旧用例的默认账户口径。
+ */
+function readDefaultsSafe(ledgerId: number): DefaultAccountMap {
+  try {
+    if (typeof readDefaultAccounts !== 'function') {
+      return {}
+    }
+    return readDefaultAccounts(ledgerId)
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * 账户浮层 recent 段（M3）：按 readDefaultAccounts() 的返回顺序取「当前 kind 位 + fund 位」
+ * 的 uuid（与 applyDefaultAccounts / switchKind 的默认口径一致），再补当前选中账户兜底。
+ * 只保留能解析到资金账户的项、去重、最多 2 条；点选写 form.fundAccountId。
+ */
+const recentFundAccounts = computed<AccountView[]>(() => {
+  if (!showContextBar.value || session.ledgerId === null) {
+    return []
+  }
+  const defaults = readDefaultsSafe(session.ledgerId)
+  const kindKey: DefaultAccountKind = form.kind === 'income' ? 'income' : 'expense'
+  const candidates: string[] = []
+  const pushUuid = (uuid: string | undefined): void => {
+    if (uuid !== undefined && uuid !== '' && candidates.indexOf(uuid) < 0) {
+      candidates.push(uuid)
+    }
+  }
+  for (const key of Object.keys(defaults) as DefaultAccountKind[]) {
+    if (key === kindKey || key === 'fund') {
+      pushUuid(defaults[key])
+    }
+  }
+  if (form.fundAccountId !== null) {
+    pushUuid(uuidOf(form.fundAccountId))
+  }
+  const result: AccountView[] = []
+  for (const uuid of candidates) {
+    if (uuid === '') {
+      continue
+    }
+    const found = fundAccounts.value.find((account) => account.uuid === uuid)
+    if (found !== undefined && !result.some((item) => item.id === found.id)) {
+      result.push(found)
+    }
+    if (result.length >= 2) {
+      break
+    }
+  }
+  return result
+})
+
+/** PC 动作条复用键盘第五行后三键的身份与文案，不新增 i18n key。 */
+const pcActionKeys = computed<KeypadKey[]>(() => keyboardKeys.value.slice(-3))
+
 /** 标签浮层选项：已知标签 + 当前选中，去重且保持稳定顺序。 */
 const tagOptions = computed<string[]>(() => {
   const result: string[] = []
@@ -1543,6 +1628,23 @@ function pressKey(keyId: string): void {
   }
 }
 
+/**
+ * PC 动作条：复用键盘第五行的三个动作，直连 submit / toggleAdvanced，
+ * 不经过 pressKey，且与键盘动作键共用 canSubmit 守门。
+ */
+function onPcAction(keyId: string): void {
+  if (keyId === 'save' || keyId === 'again') {
+    if (!canSubmit.value) {
+      return
+    }
+    void submit(keyId === 'again')
+    return
+  }
+  if (keyId === 'advanced') {
+    toggleAdvanced()
+  }
+}
+
 function isActionKey(keyId: string): boolean {
   return keyId === 'save' || keyId === 'again'
 }
@@ -1671,7 +1773,8 @@ function isPcForm(): boolean {
 
 /** 点行内金额框：移动端开自定义键盘（系统键盘不介入），PC 忽略。 */
 function onAdvancedFocusAmount(index: number, _element: HTMLInputElement): void {
-  if (isPcForm() || isEditing.value) {
+  // 双口径保险：isPcForm() 服务旧高级态；isPcInput 服务新的物理输入断点。
+  if (isPcForm() || isPcInput.value || isEditing.value) {
     return
   }
   activeRowIndex.value = index
@@ -2104,6 +2207,10 @@ function syncVv(): void {
 }
 
 function onFocusIn(event: Event): void {
+  // PC 物理键盘不是软键盘：不进 kbd-open 态，避免金额区上方表单被压缩样式隐藏。
+  if (isPcInput.value) {
+    return
+  }
   const target = event.target as HTMLElement
   if (
     target !== null &&
@@ -2119,6 +2226,9 @@ function onFocusIn(event: Event): void {
 }
 
 function onFocusOut(event: Event): void {
+  if (isPcInput.value) {
+    return
+  }
   const target = event.target as HTMLElement
   if (
     target !== null &&
@@ -2133,7 +2243,8 @@ function onFocusOut(event: Event): void {
 
 /** 展开自定义键盘（简化态金额区的唯一入口）；高级 / 编辑态直接忽略。 */
 function openKeypad(): void {
-  if (advancedMode.value || isEditing.value) {
+  // PC 物理键盘输入没有自绘键盘：防御性兜底，绝不把已聚焦的金额框 blur 掉。
+  if (isPcInput.value || advancedMode.value || isEditing.value) {
     return
   }
   // 反向互斥：若系统键盘因表单聚焦而弹起，先失焦（focusout 会清掉 kbd-open）。
@@ -2147,6 +2258,41 @@ function openKeypad(): void {
     active.blur()
   }
   keypadOpen.value = true
+}
+
+/** PC 金额输入框聚焦：点击金额区空白 / 显示区时把焦点交给物理输入口。 */
+function focusPcAmountInput(): void {
+  const input = exprInput.value
+  if (input !== null && typeof input.focus === 'function') {
+    input.focus()
+  }
+}
+
+/** 金额区点击：PC 聚焦物理输入框；移动端沿用展开自绘键盘。 */
+function onAmountAreaClick(): void {
+  if (isPcInput.value) {
+    focusPcAmountInput()
+    return
+  }
+  openKeypad()
+}
+
+/** 金额区 Enter：PC 上不拦截（让输入框 / 原生默认行为工作），移动端展开键盘。 */
+function onAmountEnter(event: KeyboardEvent): void {
+  if (isPcInput.value) {
+    return
+  }
+  event.preventDefault()
+  openKeypad()
+}
+
+/** 金额区 Space：PC 上不 preventDefault（避免挡住输入框空格），移动端展开键盘。 */
+function onAmountSpace(event: KeyboardEvent): void {
+  if (isPcInput.value) {
+    return
+  }
+  event.preventDefault()
+  openKeypad()
 }
 
 /** 收起自定义键盘，让表单区重新占满屏幕；不影响 body.kbd-open（系统键盘另有生命周期）。 */
@@ -2171,6 +2317,15 @@ onMounted(() => {
   document.addEventListener('focusin', onFocusIn)
   document.addEventListener('focusout', onFocusOut)
   document.addEventListener('keydown', onGlobalKeydown)
+  // PC 物理输入：打开即聚焦金额框；高级 / 编辑态没有该输入口，跳过。
+  if (isPcInput.value && !advancedMode.value && !isEditing.value) {
+    void nextTick(() => {
+      const input = exprInput.value
+      if (input !== null && typeof input.focus === 'function') {
+        input.focus()
+      }
+    })
+  }
 })
 
 onUnmounted(() => {
@@ -2304,7 +2459,7 @@ watch(
       <template v-else-if="!showSuccess">
         <header class="rs-head">
           <div class="head-left">
-            <span class="head-mark">¥</span>
+            <span class="head-mark">💰</span>
             <div>
               <h3>{{ isEditing ? t('record.editTitle') : t('shell.record') }}</h3>
               <p class="head-sub">{{ t('record.familyLedger') }} · {{ form.date }}</p>
@@ -2342,9 +2497,9 @@ watch(
             tabindex="0"
             data-act="amount"
             :aria-label="t('record.amountAria')"
-            @click="openKeypad"
-            @keydown.enter.prevent="openKeypad"
-            @keydown.space.prevent="openKeypad"
+            @click="onAmountAreaClick"
+            @keydown.enter="onAmountEnter"
+            @keydown.space="onAmountSpace"
           >
             <div class="amt-top">
               <button
@@ -2368,17 +2523,10 @@ watch(
               <span class="amt-val js-amount">{{ amountDisplay }}</span>
               <span class="amt-caret"></span>
             </div>
-            <!-- 4×5 键位没有独立 + 键（图册口径）：展示态用美化文案，聚焦后切输入框。 -->
-            <div
-              v-if="expressionDisplay !== '' && !exprFocused"
-              class="amt-expr js-expr-view"
-              role="button"
-              tabindex="0"
-              @click="focusExpression"
-              @keydown.enter.prevent="focusExpression"
-            >{{ expressionDisplay }}</div>
+            <!-- 两套互斥 DOM：PC 常显真实 input（物理键盘，Enter 只求值）；
+                 移动端只读展示表达式，不渲染 input.amt-expr，避免幽灵键盘状态。 -->
             <input
-              v-show="exprFocused || expressionDisplay === ''"
+              v-if="isPcInput"
               ref="exprInput"
               class="amt-expr js-expr"
               type="text"
@@ -2387,10 +2535,13 @@ watch(
               :aria-label="t('record.exprAria')"
               autocomplete="off"
               @click.stop
-              @focus="exprFocused = true; hideKeypad()"
-              @blur="exprFocused = false"
               @input="onExpressionInput"
+              @keydown.enter.stop.prevent="evaluateNow"
             />
+            <div
+              v-else-if="expressionDisplay !== ''"
+              class="amt-expr js-expr-view"
+            >{{ expressionDisplay }}</div>
             <div v-if="evalError" class="amt-error js-eval-error" role="alert">{{ evalError }}</div>
             <div class="amt-sub">
               {{ advancedMode
@@ -2670,6 +2821,19 @@ watch(
 
                 <div v-show="activePopover === 'fund'" class="pop-body js-pop-fund">
                   <h4>{{ t('core.record.labelFundAccount') }}</h4>
+                  <!-- 最近账户：按 readDefaultAccounts 的返回顺序取收/支口径位 + fund 位，
+                       最多 2 条；独立 data-recent-account 不占用完整列表的 data-account 契约。 -->
+                  <div v-if="recentFundAccounts.length > 0" class="pop-recent">
+                    <button
+                      v-for="acc in recentFundAccounts"
+                      :key="`recent-${acc.id}`"
+                      type="button"
+                      class="pop-recent__row js-ctx-recent"
+                      :class="{ on: (fundPopoverTarget === 'from' ? form.transferFromAccountId : fundPopoverTarget === 'to' ? form.transferToAccountId : form.fundAccountId) === acc.id }"
+                      :data-recent-account="acc.id"
+                      @click="selectFundAccount(acc.id)"
+                    >{{ accountChipLabel(acc) }}</button>
+                  </div>
                   <button
                     v-for="acc in fundAccounts"
                     :key="acc.id"
@@ -2810,42 +2974,99 @@ watch(
         <!-- 底部唯一操作区：简化态键盘按需展开 / 高级态全宽保存条互斥；无「取消」。 -->
         <div class="rs-dock">
           <template v-if="!advancedMode">
-            <template v-if="keypadOpen">
-              <div class="dock-rail">
-                <span>{{ t('record.amountWord') }} <b>¥<span class="js-rail-amt">{{ amountDisplay }}</span></b></span>
-                <span class="rail-r" :class="canSubmit ? 'is-ok' : 'is-bad'">
-                  <i></i><span class="js-rail-txt">{{ canSubmit ? t('record.canSave') : (previewError === '' ? t('record.enterAmount') : previewError) }}</span>
-                </span>
+            <!-- PC：去掉自绘键盘，键盘第五行的三个动作搬到唯一动作条；保存节点保持全局唯一。 -->
+            <template v-if="isPcInput">
+              <div class="rs-foot">
                 <button
-                  type="button"
-                  class="dock-hide"
-                  data-act="hide-keypad"
-                  :aria-label="t('record.hideKeypadAria')"
-                  @click="hideKeypad"
-                >{{ t('record.hideKeypad') }}</button>
-              </div>
-              <div class="rs-keyboard">
-                <button
-                  v-for="key in keyboardKeys"
+                  v-for="key in pcActionKeys"
                   :key="key.id"
                   type="button"
-                  :class="keyClass(key.id)"
+                  :class="key.id === 'save' ? 'fb-btn-primary js-save' : keyClass(key.id)"
                   :disabled="isActionKey(key.id) && !canSubmit"
-                  data-act="key"
-                  :data-key="key.label"
-                  @click="pressKey(key.id)"
+                  :data-act="key.id"
+                  @click="onPcAction(key.id)"
                 >{{ key.label }}</button>
               </div>
             </template>
-            <div v-else class="dock-hint">
-              <button
-                type="button"
-                class="dock-hint__btn"
-                data-act="show-keypad"
-                :aria-label="t('record.showKeypadAria')"
-                @click="openKeypad"
-              >{{ t('record.showKeypad') }} <span class="dock-hint__chev">›</span></button>
-            </div>
+            <template v-else>
+              <template v-if="keypadOpen">
+                <!-- dock-rail 上下文条：两行（chip + 收起 / 金额 + 状态），长提示省略号截断不重叠；
+                     非上下文场景（转账、收起等）保持原单行 rail 结构不变。 -->
+                <div class="dock-rail" :class="{ 'dock-rail--ctx': showContextBar }">
+                  <template v-if="showContextBar">
+                    <div class="rail-row rail-row1">
+                      <span class="rail-left">
+                        <button
+                          type="button"
+                          class="dock-chip js-ctx-date"
+                          data-field="date"
+                          data-role="chip"
+                          data-popover="date"
+                          :aria-label="t('record.dateAria')"
+                          @click="togglePopover('date', $event)"
+                        >📅 {{ dateChipLabel }}</button>
+                        <button
+                          type="button"
+                          class="dock-chip js-ctx-fund"
+                          data-field="fund"
+                          data-role="chip"
+                          data-popover="fund"
+                          :aria-label="t('core.record.labelFundAccount')"
+                          @click="openFundPopover('fund', $event)"
+                        >🏦 {{ fundChipLabel }}</button>
+                      </span>
+                      <button
+                        type="button"
+                        class="dock-hide"
+                        data-act="hide-keypad"
+                        :aria-label="t('record.hideKeypadAria')"
+                        @click="hideKeypad"
+                      >{{ t('record.hideKeypad') }}</button>
+                    </div>
+                    <div class="rail-row rail-row2">
+                      <span class="rail-amt-wrap">{{ t('record.amountWord') }} <b>¥<span class="js-rail-amt">{{ amountDisplay }}</span></b></span>
+                      <span class="rail-r" :class="canSubmit ? 'is-ok' : 'is-bad'">
+                        <i></i><span class="js-rail-txt">{{ canSubmit ? t('record.canSave') : (previewError === '' ? t('record.enterAmount') : previewError) }}</span>
+                      </span>
+                    </div>
+                  </template>
+                  <template v-else>
+                    <span>{{ t('record.amountWord') }} <b>¥<span class="js-rail-amt">{{ amountDisplay }}</span></b></span>
+                    <span class="rail-r" :class="canSubmit ? 'is-ok' : 'is-bad'">
+                      <i></i><span class="js-rail-txt">{{ canSubmit ? t('record.canSave') : (previewError === '' ? t('record.enterAmount') : previewError) }}</span>
+                    </span>
+                    <button
+                      type="button"
+                      class="dock-hide"
+                      data-act="hide-keypad"
+                      :aria-label="t('record.hideKeypadAria')"
+                      @click="hideKeypad"
+                    >{{ t('record.hideKeypad') }}</button>
+                  </template>
+                </div>
+                <div class="rs-keyboard">
+                  <button
+                    v-for="key in keyboardKeys"
+                    :key="key.id"
+                    type="button"
+                    :class="keyClass(key.id)"
+                    :disabled="isActionKey(key.id) && !canSubmit"
+                    :data-act="key.id === 'save' ? 'save' : 'key'"
+                    :data-key="key.label"
+                    @click="pressKey(key.id)"
+                  >{{ key.label }}</button>
+                </div>
+              </template>
+              <div v-else class="dock-hint">
+                <button
+                  type="button"
+                  class="dock-hint__btn"
+                  data-act="show-keypad"
+                  :aria-label="t('record.showKeypadAria')"
+                  @click="openKeypad"
+                >{{ t('record.showKeypad') }} <span class="dock-hint__chev">›</span></button>
+              </div>
+            </template>
           </template>
           <template v-else>
             <!-- 高级键盘展开：临时替代底部全宽保存条（§12-1 / §5-B），无保存键。 -->
@@ -4119,10 +4340,22 @@ watch(
 .rail-r {
   display: flex;
   align-items: center;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* 长错误提示（如「金额只能包含数字…」）省略号截断，绝不与金额 / chip 重叠。 */
+.rail-r > .js-rail-txt,
+.rail-r > .js-adv-rail-txt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .rail-r i {
+  flex: 0 0 auto;
   width: 6px;
   height: 6px;
   margin-right: 6px;
@@ -4190,6 +4423,92 @@ watch(
   font-weight: 700;
   white-space: nowrap;
   cursor: pointer;
+}
+
+/* 上下文条两行结构（仅 .dock-rail--ctx）：第一行 chip + 收起，第二行金额 + 状态。
+   行内短文案各自收缩，状态长提示省略号截断；非上下文场景仍走原单行 rail。 */
+.dock-rail--ctx {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+}
+
+.rail-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rail-row1 .rail-left {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.rail-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.dock-chip {
+  flex: 0 0 auto;
+  min-height: 26px;
+  padding: 2px 8px;
+  border: 1px solid var(--fb-brand-line);
+  border-radius: var(--fb-radius-pill);
+  background: var(--fb-card);
+  color: var(--fb-brand);
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 700;
+  line-height: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* 第二行金额沿用原 dock-rail 金额结构：「金额」前缀 + <b>¥…</b>，b 继续吃 .dock-rail b
+   （margin-left:4px / 12px / ink-deep），这里只加不换行与不收缩约束，不覆盖任何字体样式。 */
+.rail-amt-wrap {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.rail-row2 .rail-r {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.pop-recent {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 6px 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed var(--fb-line);
+}
+
+.pop-recent__row {
+  padding: 3px 8px;
+  border: 1px solid var(--fb-brand-line);
+  border-radius: var(--fb-radius-pill);
+  background: var(--fb-brand-soft);
+  color: var(--fb-brand);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pop-recent__row.on {
+  background: var(--fb-brand);
+  color: var(--fb-white);
 }
 
 .rs-keyboard {

@@ -145,6 +145,21 @@ describe('P0：资金账户记忆（fund 位，支出/收入共用）', () => {
     wrapper.unmount()
   })
 
+  it('F06：recent 段按 readDefaultAccounts 顺序展示收支各自口径 + fund 位', async () => {
+    writeDefaultAccounts(7, { expense: 'u-card', income: 'u-cash', fund: 'u-card' })
+    const wrapper = mount(RecordSheet)
+    await flushPromises()
+    await wrapper.find('.js-ctx-fund').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.js-ctx-recent').map((row) => row.attributes('data-recent-account'))).toEqual(['5'])
+
+    const incomeTab = wrapper.findAll('[data-act="tab"]').find((button) => button.text() === '收入')
+    await incomeTab?.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.js-ctx-recent').map((row) => row.attributes('data-recent-account'))).toEqual(['1', '5'])
+    wrapper.unmount()
+  })
+
   it('保存成功后写入 fund 记忆', async () => {
     const wrapper = mount(RecordSheet)
     await flushPromises()

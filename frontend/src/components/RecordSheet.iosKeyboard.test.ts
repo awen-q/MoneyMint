@@ -61,6 +61,15 @@ describe('iOS 14.8 软键盘 offsetTop 补偿', () => {
     expect(source).toMatch(/visualViewport\.removeEventListener\('scroll', syncVv\)/)
   })
 
+  it('F03/F16：上下文条不新增 visualViewport 监听，全局 addEventListener 调用数不变', () => {
+    expect(source.match(/visualViewport\.addEventListener\(/g) ?? []).toHaveLength(2)
+    expect(source.match(/window\.addEventListener\(/g) ?? []).toHaveLength(1)
+    // 6 处：window resize、vv resize/scroll、document focusin/focusout/keydown。
+    expect(source.match(/\.addEventListener\(/g) ?? []).toHaveLength(6)
+    // 上下文条只换 dock-rail 内容，没有新监听挂点。
+    expect(source).not.toMatch(/dock-chip[\s\S]{0,400}addEventListener/)
+  })
+
   it('卸载清理 --vvh-offset；安卓 kbd-open 兜底未被破坏', () => {
     expect(source).toMatch(/removeProperty\('--vvh-offset'\)/)
     expect(source).toMatch(/body:not\(\.kbd-open\) \.rs-mask--auto \.rs-panel/)

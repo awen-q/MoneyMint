@@ -5,6 +5,9 @@
  * - 不平衡的提交被拦截（transactionApi.create 不被调用）；
  * - 高级双录的 postings 走与简化模式**完全相同**的提交路径（幂等键 / 草稿语义不变）。
  */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 
@@ -90,6 +93,17 @@ beforeEach(() => {
   h.list.mockReset()
   h.seq = 0
   h.list.mockResolvedValue({ accounts: ACCOUNTS })
+})
+
+describe('F14：高级态旧口径不被新断点改造破坏', () => {
+  it('isPcForm 保留 innerWidth 口径；AdvancedPostings.vue 未改由 git diff 门禁保证', () => {
+    const source = readFileSync(resolve(process.cwd(), 'src/components/RecordSheet.vue'), 'utf8')
+    expect(source).toMatch(/function isPcForm\(\): boolean[\s\S]*?window\.innerWidth >= 900/)
+    expect(source).toContain('isPcForm() || isPcInput.value || isEditing.value')
+    // 高级态子组件事件名与 ref 不变，父组件仍按原契约消费。
+    expect(source).toContain('@focus-amount="onAdvancedFocusAmount"')
+    expect(source).toContain(':keypad-active="advancedKeypadOpen"')
+  })
 })
 
 describe('批 2.5 修 5：高级双录', () => {

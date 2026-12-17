@@ -132,6 +132,34 @@ describe('快捷日期条：本地时区 + 三处联动', () => {
   })
 })
 
+describe('F05：上下文条日期快捷复用同一 DOM', () => {
+  it('点「日 今天」打开 js-pop-date，快捷按钮与 meta chip 共用同一浮层节点', async () => {
+    const wrapper = await mountSheet()
+    await wrapper.find('.js-date-chip').trigger('click')
+    await flushPromises()
+    const original = wrapper.find('.js-pop-date').element
+    await wrapper.find('.js-date-chip').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.js-ctx-date').text()).toContain('今天')
+    await wrapper.find('.js-ctx-date').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.js-pop-date').element).toBe(original)
+
+    const popover = wrapper.find('.js-pop-date')
+    expect(popover.findAll('[data-act="date-today"]')).toHaveLength(1)
+    expect(popover.findAll('[data-act="date-yesterday"]')).toHaveLength(1)
+    expect(popover.findAll('[data-act="date-day-before"]')).toHaveLength(1)
+    await popover.find('[data-act="date-yesterday"]').trigger('click')
+    await flushPromises()
+    expect(dateValue(wrapper)).toBe('2026-02-28')
+    expect(wrapper.find('.js-ctx-date').text()).toContain('昨天')
+    wrapper.unmount()
+    // 本用例不保存，草稿会留下昨天日期；清掉避免污染后续「期初守门」用例的初始日期。
+    localStorage.clear()
+  })
+})
+
 describe('快捷日期条：账本期初守门（前端唯一防线）', () => {
   it('前天早于期初时拒绝、不改 form.date 并给中文提示', async () => {
     vi.setSystemTime(new Date(2026, 2, 3, 10, 0, 0))
