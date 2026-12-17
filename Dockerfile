@@ -28,7 +28,11 @@ ARG GO_IMAGE=golang:1.25-alpine
 ARG RUNTIME_IMAGE=alpine:3.20
 
 # ---------- Stage 1：构建 Vue Web ----------
-FROM ${NODE_IMAGE} AS web-builder
+# 固定跑在构建机原生平台（$BUILDPLATFORM，GHA 上是 amd64），只构建一次：
+# /src/frontend/dist 是纯静态资源、与目标架构无关，Stage 3 的
+# COPY --from=web-builder 会把同一份 dist 复制进 amd64 / arm64 两个运行时镜像。
+# 这样 arm64 不必在 QEMU 下重复跑 vue-tsc + vite build（约 5 倍慢）。
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS web-builder
 
 # 前端设置页要显示构建号/构建日期；本阶段没有 .git（构建上下文已排除），
 # 必须由外部 build-arg 注入，否则 Vite 只能降级成 unknown。
