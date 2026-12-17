@@ -34,14 +34,6 @@ ARG RUNTIME_IMAGE=alpine:3.20
 # 这样 arm64 不必在 QEMU 下重复跑 vue-tsc + vite build（约 5 倍慢）。
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS web-builder
 
-# 前端设置页要显示构建号/构建日期；本阶段没有 .git（构建上下文已排除），
-# 必须由外部 build-arg 注入，否则 Vite 只能降级成 unknown。
-# CI 的 Build info 步骤和 Makefile image 目标都会传这两个值。
-ARG BUILD_HASH=unknown
-ARG BUILD_DATE=unknown
-ENV FAMBEAN_BUILD_HASH=${BUILD_HASH} \
-    FAMBEAN_BUILD_DATE=${BUILD_DATE}
-
 WORKDIR /src/frontend
 
 # 先只拷依赖清单，让 npm ci 层可缓存（源码变动不必重装依赖）。
@@ -51,6 +43,16 @@ COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 
 COPY frontend/ ./
+
+# 前端设置页要显示构建号/构建日期；本阶段没有 .git（构建上下文已排除），
+# 必须由外部 build-arg 注入，否则 Vite 只能降级成 unknown。
+# CI 的 Build info 步骤和 Makefile image 目标都会传这两个值。
+# 放在 npm ci 之后：BUILD_HASH/BUILD_DATE 每提交都变，放前面会每次击穿 npm ci 层缓存。
+ARG BUILD_HASH=unknown
+ARG BUILD_DATE=unknown
+ENV FAMBEAN_BUILD_HASH=${BUILD_HASH} \
+    FAMBEAN_BUILD_DATE=${BUILD_DATE}
+
 RUN npm run build
 # 产物在 /src/frontend/dist（Vite outDir），由 Stage 3 拷贝。
 
@@ -60,10 +62,6 @@ RUN npm run build
 # （modernc.org/sqlite），无需 QEMU 模拟，arm64 Go 编译可从 ~6 分钟降回与 amd64 同级。
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS go-builder
 
-# BuildKit 自动 ARG 必须在 stage 内重新声明才能用于 RUN。
-ARG TARGETOS
-ARG TARGETARCH
-
 WORKDIR /src
 
 # 依赖层缓存
@@ -71,6 +69,11 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+
+# BuildKit 自动 ARG 必须在 stage 内重新声明才能用于 RUN。
+# 放到 COPY . . 之后、go build 之前：避免 go mod download 的缓存 key 随 TARGETARCH 分裂。
+ARG TARGETOS
+ARG TARGETARCH
 
 ARG BUILD_DATE=unknown
 ARG BUILD_HASH=unknown
