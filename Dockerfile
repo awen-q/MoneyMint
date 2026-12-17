@@ -55,7 +55,14 @@ RUN npm run build
 # 产物在 /src/frontend/dist（Vite outDir），由 Stage 3 拷贝。
 
 # ---------- Stage 2：构建 Go 二进制 ----------
-FROM ${GO_IMAGE} AS go-builder
+# 同样跑在构建机原生平台（$BUILDPLATFORM，GHA 上是 amd64）：用 BuildKit 自动注入的
+# TARGETOS / TARGETARCH 交叉编译出 arm64 / amd64 二进制。项目是 CGO_ENABLED=0 纯 Go
+# （modernc.org/sqlite），无需 QEMU 模拟，arm64 Go 编译可从 ~6 分钟降回与 amd64 同级。
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS go-builder
+
+# BuildKit 自动 ARG 必须在 stage 内重新声明才能用于 RUN。
+ARG TARGETOS
+ARG TARGETARCH
 
 WORKDIR /src
 
@@ -70,7 +77,7 @@ ARG BUILD_HASH=unknown
 ARG GIT_VERSION=unknown
 
 # -trimpath 去掉构建机路径（构建可复现）；-s -w 去掉符号表与调试信息（减体积）
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
       -ldflags "-s -w \
         -X main.buildDate=${BUILD_DATE} \
         -X main.buildHash=${BUILD_HASH} \

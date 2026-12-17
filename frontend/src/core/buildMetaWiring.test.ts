@@ -29,10 +29,10 @@ describe('构建号注入链路', () => {
   })
 
   it('Dockerfile 的 web-builder 在 npm run build 前接收并导出构建元数据', () => {
-    // 允许 FROM 行带 --platform（web-builder 固定跑 $BUILDPLATFORM，见 Dockerfile Stage 1 注释）。
+    // 允许 FROM 行带 --platform（web-builder / go-builder 固定跑 $BUILDPLATFORM，见 Dockerfile 注释）。
     const stage = dockerfile.slice(
       dockerfile.indexOf('${NODE_IMAGE} AS web-builder'),
-      dockerfile.indexOf('FROM ${GO_IMAGE} AS go-builder'),
+      dockerfile.indexOf('${GO_IMAGE} AS go-builder'),
     )
     expect(stage).toContain('ARG BUILD_HASH=unknown')
     expect(stage).toContain('ARG BUILD_DATE=unknown')
