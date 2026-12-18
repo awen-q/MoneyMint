@@ -32,8 +32,10 @@
 | ![记一笔](docs/screenshots/record.png) | ![统计账单](docs/screenshots/stats.png) |
 | **搜索账单** | **资产总览** |
 | ![搜索账单](docs/screenshots/search.png) | ![资产总览](docs/screenshots/assets.png) |
-| **资产统计** | **登录页** |
-| ![资产统计](docs/screenshots/asset-stats.png) | ![登录页](docs/screenshots/login.png) |
+| **资产统计** | **登录页（PC）** |
+| ![资产统计](docs/screenshots/asset-stats.png) | ![登录页PC](docs/screenshots/login.png) |
+| **登录页（移动端）** | |
+| ![登录页移动端](docs/screenshots/login-mobile.png) | |
 
 ## 能力一览
 

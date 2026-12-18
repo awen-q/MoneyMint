@@ -6,30 +6,49 @@
 > 版本号单一事实源：git tag（`vX.Y.Z`）。发布前 `scripts/verify-version.sh` 会校验
 > tag / 本文件顶部版本 / `frontend/package.json` 三处一致，不一致则构建失败。
 
-## [0.6.4-pre] - 2026-11-28
+## [0.6.4] - 2026-12-18
 
-预发布版本：同步失败可观测性与多条待推送的批量处置，以及多条推送结果的落库一致性与账本隔离修复。账核、Beancount 导出与同步 wire 协议均未改动。
+六条主线：**离线读兜底**（断网续用登录态、账单页离线可见并合并待同步、账单/分类/账户/设置四页按来源态降级展示）；**问一问 NLQ P0**（场景触发卡片 + 意图解析 + 结果弹层 + 设置四档）；**同步失败可观测性与多条推送落库一致性修复**；**PWA 冷启白屏根治与应用内手动刷新**；**记账体验升级**（小票吐纸动画、资产行下钻抽屉、PC 物理金额输入与移动端上下文条、iOS 聚焦缩放与软键盘修复）；**登录页双端视觉改版与改密页 i18n 补齐**。另有一批构建与 CI 收紧（英文字典移出 JS、bundle 门禁校正、Docker 多阶段去 QEMU）。后端仅追加诊断日志（纯副作用）；账芯（复式借贷平衡 / append-only / 定点金额）、Beancount 导出、同步 wire 协议（pull/push 载荷与稳定错误码）、端点表与迁移（仍 **018**）均未改动。
 
 ### Added
 
+- **问一问（NLQ P0，纯前端、零新端点）**：账单 / 统计页场景触发提问卡片（`behavior` > `rhythm` > `return` 三类触发 + 冷却控制，账单页与空账本兜底互斥挂载）；自然语言解析四类意图——支出构成 / 支出合计 / 期间对比 / 支出趋势，时间区间一律半开 `[from, to)`。置信度三档门禁：high 直跳结果、mid 走确认条核对语义、low/none 不猜只给推荐问法（含未识别片段一律降级，不静默兜底）；结果弹层复用既有聚合逻辑，金额只走 `core/Money`。设置页**四档提醒**：quiet（默认）/ normal / always / off，本机偏好、损坏即回退默认档。
+- **离线读兜底（P0）**：断网续用登录态——会话快照（用户 + 账本清单，**不含任何凭据**）本地持久化带 TTL，命中即同步恢复登录态不阻塞路由、后台静默重校验；仅服务端 401 才强制登出，网络错误 / 5xx / 403 / 428 一律不登出；`isOffline` 改为正交标志并接上 `offline`/`visibilitychange` 监听（此前恒 false，离线写入口 guard 全部失效）。记账页账户加载三段兜底：网络优先 → 并入 `loc-` 待同步账户 → 失败读 IndexedDB 镜像；本地账户以 uuid 派生确定性合成负数 id，postings 含负数 id 时强制走离线队列、绝不发在线创建。账单页**离线可见**：当月窗口缓存按账本隔离持久化（TTL + 行数上限 + 惰性回收），pending 条目转交易按 uuid 去重且服务端优先——离线记的账立即可见并标待同步；登出与库世代重置一并作废全部本地缓存。备份 / 还原 / 导入 / 导出 / 成员 / 改密 / 账户结构等写入口离线统一置灰并提示需联网。
+- **离线读兜底（P1）**：`core/offlineFallback/` 来源判定基础设施——`network / cache_local / stale / unavailable` 四态，严格区分「服务端 200 空数组 = 真空态」「网络腿失败 = 可读本地镜像」「仅内存旧快照 = 可能已过期」「无等价数据 = 可重试失败态」；交易详情按 uuid 定位，合成 id 不外泄进路由与写请求。分类页来源态提示、父级下拉改 uuid 引用；账户页 uuid 跳转、余额不可信时余额位一律显示「—」（`MoneyText` unknown 态）；设置页默认账户四态兜底——镜像有数据显示名称并标注「离线未确认」，加载链路自身报错才进失败态。
+- **记账成功吐纸动画与资产行下钻**：保存成功后小票从机头出纸口整体送出（三段渐变机壳 + 内凹出纸口 + 落影，`prefers-reduced-motion` 降级）；资产页分组行整行可点，打开 `AccountTxnsSheet` 底部抽屉看该账户流水——游标分页（代际丢弃 + 到底判定）、四态、读屏播报、ESC 关闭与焦点归还。
+- **记一笔输入形态重构**：PC 端金额区常显真实输入框（物理键盘输入，Enter 只求值不提交），与移动端自绘键盘按断点分离、互不干扰；移动端键盘展开时新增底部上下文条（日期 / 账户快捷 chip + 金额状态两行，复用既有 popover 不新增监听）；四宽度档保存唯一性防重复提交。
 - **同步失败可观测性**：`SyncState.lastSyncError` 带真实 code/message/at/phase 且成功时清空；`PendingEntry` 补 `display_label` 等 7 个可观测字段；`errorMessages.ts` 薄映射错误码（未知码原文透传）；`/sync` 页四段信息架构（错误横幅 / 重试中 / 死信 / 摘要条）、批量限组内、徽标按可处置状态、移动端展开复制、导出补 `last_error` 全文。
 - **批量处置**：`retryNow(ledgerId, ids)` 双实现（保留 attempts）+ `requestRetry` 仅持租约 tab 执行；失败子集单一 `isRetryingPending` 来源贯穿引擎 / store / UI / 徽标。
-- **服务端日志最小集（第一段）**：push 逐条拒绝记 `sync.push.reject` WARN（ledger/user/client/index/entity/op/uuid/code/err，与前端 code 对齐）；`writeError` 未映射未知错误记 `http.error` ERROR，已知 4xx / CodedError 不记。走标准库 `slog` 输出到 stderr（`docker logs` 可见），不引依赖、不落盘、不改变任何响应与同步行为。
+- **服务端同步拒绝诊断日志**：push 逐条拒绝记 `sync.push.reject` WARN（ledger/user/client/index/entity/op/uuid/code/err，code 与前端对齐）；`writeError` 未映射未知错误记 `http.error` ERROR，已知 4xx / CodedError 不记。走标准库 `slog` 输出到 stderr（`docker logs` 可见），不引依赖、不落盘、纯副作用，不改变任何响应与同步行为。
+- **服务端 request_id 与异常请求、认证事件日志**：每请求生成（或沿用合法值）`X-Request-Id` 并写入响应头与 context；仅异常请求（status ≥ 400，排除 `/api/health`）记 `http.request.failed` WARN，字段含 request_id / method / path（不含 query）/ status / duration_ms / user_id；认证事件（注册、登录成功与失败、登出、改密成功与失败）记稳定原因码，不记密码、token、cookie。不做全量 access log，避免 HEALTHCHECK 噪声。
 - **PWA 手动刷新入口**：standalone 模式无浏览器刷新键，在「更多」弹层新增「刷新页面」（移动底栏「更多」与 PC 顶栏「⋯」共用）。主动 `registration.update()` 检查新版本：有更新只出横幅、用户确认后才激活（AC-35 不打断录入），无更新 / 离线则重载缓存壳。
-- **服务端日志完整集（第三段）**：每请求生成（或沿用合法值）`X-Request-Id` 并写入响应头与 context；仅异常请求（status ≥ 400，排除 `/api/health`）记 `http.request.failed` WARN，字段含 request_id / method / path（不含 query）/ status / duration_ms / user_id；认证事件（注册、登录成功与失败、登出、改密成功与失败）记稳定原因码，不记密码、token、cookie。不做全量 access log，避免 HEALTHCHECK 噪声。
 
 ### Fixed
 
+- **PWA 冷启白屏根治**：SW 导航请求改 stale-while-revalidate——命中壳缓存立即返回消灭白屏，后台带超时再验证、仅网络 `ok` 才回写（错误页不污染壳）；install 按构建期 `precache-manifest.json` 预缓存首屏资源；清单条目全非法时降级为只缓存壳。导航决策抽成 `core/swStrategy.ts` 纯函数，并以 `node:vm` 真跑 `sw.js` 做运行时测试与源码契约断言，防止两份同构实现漂移。
+- **iOS 输入框聚焦缩放与软键盘顶起弹窗**：sheet 外输入框（导入 / 还原 / 问一问输入等）统一 ≥16px 字号，规避 Safari 聚焦自动放大页面；记账弹窗按 `visualViewport.offsetTop` 写入 `--vvh-offset` 下移贴合可视区、保存键不被软键盘遮挡，面板内浮层一律 `<Teleport to="body">`（位移方向与 Teleport 结构由回归测试固化）。
+- **问一问修饰词误判**：修复修饰词被当作未识别片段、导致核心问句整体降级为 low 不出结果；修复「最近三个月」时间标签出现 0 月。
+- **科目代码提示语与分层校验**：误导性的「英文账号」提示改名「科目代码」；校验改按真实规则分层——根后第一段须 ASCII 大写 / 数字开头、第三段起允许中文（`bean-check` 实测通过），记账页与分类页表单口径同步修正。
 - **多条推送结果落库一致性**：`applyPushOutcome` 单事务合并四类处置；results 数量与 index 严格校验，异常整批退避不删除；`decideDisposition` 纯函数化，`account_not_found` 按条目判定不再全局连坐；多条死信独立记录 code/error。
 - **账本隔离**：pending 行补 `ledger_id`，读写全链路加账本守卫；修复 IDB `change`/`v` 读写不一致与无 keyPath store 的 DataError。
+- **推送成功与恢复联网的联动缺陷**（随离线读兜底一并修复）：push 成功后未发 `dataChange` 导致账单行「蒸发」、恢复联网未打脏导致统计页永久骨架屏、在途切月污染缓存键、畸形全量响应误清缓存。
 - **CI Release tag 门禁**：仅严格 `vX.Y.Z` 正式 tag 创建 GitHub Release，非正式 tag（如 `-pre` / `-rc`）只跑校验，避免 Release 钉住 tag 无法强推。
 - **CI `:latest` 收紧**：版本号 tag 恒打；`:latest` 仅正式 SemVer tag 才打，预发布 / rc / 手动 dispatch 只出版本号 tag，不再覆盖稳定版 `:latest`。
 - **Windows CRLF 测试欠账**：`CategoriesView.s2.test.ts` 的窄屏布局断言改为行尾无关（源文件读入后归一化 `\r\n` → `\n`），不再随 Windows `core.autocrlf` 的签出状态时红时绿。
+- **改密页密码框两态混淆**：移除掩码式占位符（`••••••••`），避免「空待填」与「已填写」两态视觉混淆；仅保留有区分意义的确认框占位提示。
 
 ### Changed
 
-- **全站 JS gzip 上限收紧至 425 KB**：英文字典（边际 21.7 KB gzip）改为构建期由 `scripts/generate-en-dict.mjs` 从 `en.ts` 生成 `public/i18n/en.json`、运行时 fetch 填充，不再进入 `assets/*.js`；生产首屏未就绪时逐 key 回退中文，加载完成后响应式刷新，`t()` 仍为同步 API。实测 423.1 KB。polyfills 未动——`modernPolyfills` 收窄有 iOS 14.8 运行时风险，需真机验证后单独评估。
+- **英文字典移出 JS 产物**：en 字典（边际 21.7 KB gzip）改为构建期由 `scripts/generate-en-dict.mjs` 从 `en.ts` 生成 `public/i18n/en.json`、运行时 fetch 填充，不再进入 `assets/*.js`；生产首屏未就绪时逐 key 回退中文，加载完成后响应式刷新，`t()` 仍为同步 API。全站 JS gzip 门禁随之重校：旧 420 KB 早已被突破且长期被陈旧 dist 掩盖，先校正为 460 KB 记录真实基线、字典外移后收紧至 425 KB，再为「问一问」与离线兜底增量上调至 **450 KB**（以 `check-bundle-size.mjs` 为准）。polyfills 未动——`modernPolyfills` 收窄有 iOS 14.8 运行时风险，需真机验证后单独评估。
 - **bundle 门禁新增 dist 新鲜度校验**：比对 `dist/i18n/build-meta.json` 的源码指纹与 en.json sha256，源码改动后未重新构建即失败，堵住「陈旧 dist 假绿」；`build-meta.json` 含时间戳，由 prebuild 生成、不入库。
+- **登录页双端视觉改版**：移动端为墨绿账本封面 + 暖纸录入面板，PC 端分栏三层封面，≥1680px 超宽屏另行响应；表单字段带错误态高亮与提交 busy 转圈。独立页（登录 / 改密等）版本行改为右下角 `fixed` 悬浮角标，展示版本号 + 构建 hash + 构建日期（构建元数据由 vite define 构建期注入：环境变量优先、本地 git 兜底，不参与版本号三处校验）。
+- **修改密码页 i18n 化**：标题、副标题、字段标签、校验与错误文案全部接入 `pwd.*` 键组，英文字典同步补齐；改密页不再是中文硬编码。
+- **Docker 多阶段构建优化**：前端构建阶段固定在构建机原生平台执行，避免 arm64 目标下 QEMU 重复构建；`go-builder` 改原生交叉编译产出 arm64 二进制，去掉 QEMU Go 编译；调整构建层缓存顺序并补 `.dockerignore` 排除无关上下文，显著缩短镜像构建时间。
+- **测试文件合并**：同主体测试文件归并（文件数减少、用例总数不变），CI 文件数 / 用例数下限同步调整。
+
+### 版本号治理
+
+- 本版由 `0.6.4-pre` 定版为正式 **0.6.4**（本文件顶部、`frontend/package.json`、git tag 三处一致；历史 tag `v0.6.4-pre` 保留）。
 
 ## [0.6.3] - 2026-11-27
 
