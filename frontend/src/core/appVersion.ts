@@ -1,5 +1,5 @@
 /**
- * 应用版本展示（唯一消费者是侧栏版本行与设置页「关于」卡片）。
+ * 应用版本展示（消费者：侧栏版本行、设置页「关于」卡片、独立页右下角版本角标 App.vue）。
  *
  * _version_ 的事实源只有 frontend/package.json，经 vite define 注入；
  * buildHash / buildDate 是构建元数据，不进 scripts/verify-version.sh 的三处校验，
