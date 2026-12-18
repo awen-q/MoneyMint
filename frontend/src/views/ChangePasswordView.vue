@@ -28,15 +28,15 @@ async function submit(): Promise<void> {
   }
   error.value = ''
   if (oldPassword.value === '') {
-    error.value = '请输入当前密码'
+    error.value = t('pwd.errRequiredCurrent')
     return
   }
   if (newPassword.value.length < 6) {
-    error.value = '新密码至少 6 位'
+    error.value = t('pwd.errTooShort')
     return
   }
   if (newPassword.value !== confirmPassword.value) {
-    error.value = '两次输入的新密码不一致'
+    error.value = t('pwd.errMismatch')
     return
   }
   busy.value = true
@@ -47,7 +47,7 @@ async function submit(): Promise<void> {
     confirmPassword.value = ''
     await router.replace('/')
   } catch (err) {
-    error.value = err instanceof ApiError ? err.message : '修改失败，请稍后重试'
+    error.value = err instanceof ApiError ? err.message : t('pwd.errGeneric')
   } finally {
     busy.value = false
   }
@@ -62,37 +62,35 @@ async function logout(): Promise<void> {
 <template>
   <div class="pwd">
     <div class="pwd__hero fb-hero">
-      <h1>修改密码</h1>
-      <p>保存后其他设备将自动退出，需重新登录</p>
+      <h1>{{ t('pwd.title') }}</h1>
+      <p>{{ t('pwd.subtitle') }}</p>
     </div>
 
     <form class="fb-card pwd__card" @submit.prevent="submit">
       <p v-if="session.mustChangePassword" class="pwd__banner">
-        首次登录或密码被重置，请先修改密码后才能使用账本功能。
+        {{ t('pwd.bannerMustChange') }}
       </p>
 
       <label class="pwd__field">
-        <span>当前密码</span>
+        <span>{{ t('pwd.fieldCurrent') }}</span>
         <PasswordInput
           v-model="oldPassword"
           autocomplete="current-password"
-          placeholder="••••••••"
         />
       </label>
       <label class="pwd__field">
-        <span>新密码（至少 6 位）</span>
+        <span>{{ t('pwd.fieldNew') }}</span>
         <PasswordInput
           v-model="newPassword"
           autocomplete="new-password"
-          placeholder="••••••••"
         />
       </label>
       <label class="pwd__field">
-        <span>确认新密码</span>
+        <span>{{ t('pwd.fieldConfirm') }}</span>
         <PasswordInput
           v-model="confirmPassword"
           autocomplete="new-password"
-          placeholder="再输一遍"
+          :placeholder="t('pwd.placeholderRepeat')"
         />
       </label>
 
@@ -107,11 +105,11 @@ async function logout(): Promise<void> {
       </p>
 
       <button class="fb-btn-primary pwd__submit js-pwd-submit" type="submit" :disabled="busy || session.isOffline">
-        {{ busy ? '保存中…' : '保存新密码' }}
+        {{ busy ? t('pwd.saving') : t('pwd.submit') }}
       </button>
-      <button class="pwd__logout" type="button" @click="logout">退出登录</button>
+      <button class="pwd__logout" type="button" @click="logout">{{ t('pwd.logout') }}</button>
 
-      <p class="pwd__note">密码用于登录与账本数据确认，请勿与其他平台重复</p>
+      <p class="pwd__note">{{ t('pwd.note') }}</p>
     </form>
   </div>
 </template>

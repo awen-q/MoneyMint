@@ -1576,6 +1576,23 @@ export const zhCN = {
   // P1 离线读兜底：默认账户未联网确认 + 本地只读提示
   'settings.defaultOfflineUnverified': '离线未确认',
   'offline.localOnly': '离线仅显示本地已有数据，部分内容暂不可用',
+
+  // 强制改密页（ChangePasswordView.vue）：value 逐字节取自页面原硬编码文案，严禁润色
+  'pwd.title': '修改密码',
+  'pwd.subtitle': '保存后其他设备将自动退出，需重新登录',
+  'pwd.bannerMustChange': '首次登录或密码被重置，请先修改密码后才能使用账本功能。',
+  'pwd.fieldCurrent': '当前密码',
+  'pwd.fieldNew': '新密码（至少 6 位）',
+  'pwd.fieldConfirm': '确认新密码',
+  'pwd.placeholderRepeat': '再输一遍',
+  'pwd.errRequiredCurrent': '请输入当前密码',
+  'pwd.errTooShort': '新密码至少 6 位',
+  'pwd.errMismatch': '两次输入的新密码不一致',
+  'pwd.errGeneric': '修改失败，请稍后重试',
+  'pwd.saving': '保存中…',
+  'pwd.submit': '保存新密码',
+  'pwd.logout': '退出登录',
+  'pwd.note': '密码用于登录与账本数据确认，请勿与其他平台重复',
 }
 
 /** 消息键类型：由源语言字典推导；en.ts 必须逐键给出英文（缺失即 typecheck 红）。 */

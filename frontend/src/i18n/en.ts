@@ -1687,4 +1687,22 @@ export const en: Record<MessageKey, string> = {
   // P1 offline read fallback: unverified default account + local-only notice
   'settings.defaultOfflineUnverified': 'Not confirmed offline',
   'offline.localOnly': 'Offline: showing only locally available data; some content is unavailable',
+
+  // Change password page (ChangePasswordView.vue)
+  'pwd.title': 'Change password',
+  'pwd.subtitle': 'After saving, other devices are signed out and must sign in again',
+  'pwd.bannerMustChange':
+    'First sign-in or your password was reset: change it before you can use the ledger.',
+  'pwd.fieldCurrent': 'Current password',
+  'pwd.fieldNew': 'New password (at least 6 characters)',
+  'pwd.fieldConfirm': 'Confirm new password',
+  'pwd.placeholderRepeat': 'Type it again',
+  'pwd.errRequiredCurrent': 'Please enter your current password',
+  'pwd.errTooShort': 'New password must be at least 6 characters',
+  'pwd.errMismatch': 'The two new passwords do not match',
+  'pwd.errGeneric': 'Failed to change the password, please try again later',
+  'pwd.saving': 'Saving…',
+  'pwd.submit': 'Save password',
+  'pwd.logout': 'Sign out',
+  'pwd.note': 'Your password protects sign-in and ledger data confirmations; do not reuse it on other platforms',
 }
